@@ -1,6 +1,6 @@
 'use strict';
 const KEY = 'fitquest_v1';
-const VERSION = '1.3';
+const VERSION = '1.4';
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -202,6 +202,33 @@ function vTrip() {
     walks.slice(-5).reverse().map(w => '<div class="rt"><span>' + w.date.slice(5) + ' · ' + w.km + ' km' + (w.min ? ' · ' + w.min + ' 分' : '') + '</span><span class="tag" onclick="A.delWalk(' + w.id + ')">刪除</span></div>').join('') + '</div>';
   return h;
 }
+// ===== 歷史記錄(3 天以前只能查看、刪除) =====
+function compactOld() {
+  const lim = addDays(todayK(), -3); let ch = false;
+  for (const k in S.days) {
+    if (k >= lim) continue; const d = S.days[k];
+    if (d.ex) { d.exn = Object.keys(d.ex).filter(i => d.ex[i] && d.ex[i].done).length; delete d.ex; ch = true; }
+    if (d.drinks) { d.dr = drinkTotals(d); delete d.drinks; ch = true; }
+  }
+  if (ch) save();
+}
+function wipeDay(k) {
+  const d = S.days[k]; if (!d) return false;
+  S.energy = Math.max(0, S.energy - (d.e || 0)); S.coins = Math.max(0, S.coins - (d.c || 0));
+  delete S.days[k]; for (const id in S.logs) S.logs[id] = S.logs[id].filter(l => l.date !== k);
+  S.walks = (S.walks || []).filter(w => w.date !== k); return true;
+}
+function dayRow(k) {
+  const d = S.days[k], T = TYPES[dayType(k)], M = { good: '😀', ok: '😐', bad: '😬' };
+  const meals = ['lunch', 'dinner', 'snack'].map(m => M[(d.diet || {})[m]] || '').join('');
+  return '<div class="rt" onclick="A.hday(\'' + k + '\')"><span>' + k.slice(5) + ' 週' + WD[pd(k).getDay()] + ' ' + T.e + (d.workoutDone ? '🏋️' : '') + (d.swim ? '🏊' : '') + '</span><span class="muted">' + (d.steps || 0) + ' 步 ' + meals + '</span></div>';
+}
+function vHist() {
+  const keys = Object.keys(S.days).filter(k => { const d = S.days[k]; return d.e || d.steps || d.workoutDone || d.swim || Object.keys(d.diet || {}).length; }).sort().reverse();
+  const n = UI.hn || 30;
+  return '<p class="muted">共 ' + keys.length + ' 天有記錄。最近 3 天可以修改,更早的只能查看或刪除。點一天看詳細內容。</p><div class="card">' +
+    (keys.slice(0, n).map(dayRow).join('') || '<div class="muted">還沒有記錄</div>') + '</div>' + (keys.length > n ? '<button class="btn ghost" onclick="A.more()">載入更多</button>' : '');
+}
 function weekStrip(k) {
   const m = monday(k), w = weekStats(m);
   const dots = [0, 1, 2, 3, 4, 5, 6].map(i => { const kk = addDays(m, i), d = S.days[kk]; return '<div class="wd ' + (d && d.e > 0 ? 'on' : '') + (kk === todayK() ? ' now' : '') + '"><span>' + (d && d.workoutDone ? '🏋️' : (d && d.e > 0 ? '✔' : '')) + '</span><small>' + WD[pd(kk).getDay()] + '</small></div>'; }).join('');
@@ -262,6 +289,7 @@ function vToday() {
   // 免死牌
   const left = 2 - excusesThisWeek();
   if (!d.excused) h += '<div class="card"><div class="muted">身體不舒服或臨時加班?可以用免死牌,這天不算中斷(本週剩 ' + left + ' 張)。</div><button class="btn ghost sm" ' + (left <= 0 ? 'disabled' : '') + ' onclick="A.excuse()">使用免死牌</button></div>';
+  if (S.days[k] && (S.days[k].e || S.days[k].c || S.days[k].steps || S.days[k].ex)) h += '<div class="card"><div class="muted">這天的記錄輸入錯了或只是測試?可以整天清除,並扣回這天獲得的能量和金幣。</div><button class="btn danger sm" onclick="A.resetDay()">清除這天的記錄</button></div>';
   return h;
 }
 
@@ -402,7 +430,7 @@ function vBody() {
 function vSet() {
   return '<div class="card"><b>💾 備份與換手機</b><p class="muted">資料存在這支手機的瀏覽器裡。換手機前先匯出備份檔,在新手機打開同一個網址後匯入即可。上次備份:' + (S.lastBackup ? new Date(S.lastBackup).toLocaleDateString() : '還沒有') + '</p><button class="btn" onclick="A.exp()">匯出備份檔</button><input type="file" id="imp" accept=".json,application/json" onchange="A.imp(this)"></div>' +
     '<div class="card"><b>🎯 目標設定</b><div class="inrow"><input id="gw" type="number" step="0.5" value="' + S.goal.w + '"><input id="gd" type="date" value="' + S.goal.date + '"></div><button class="btn sm" onclick="A.setGoal()">更新長期目標</button></div>' +
-    '<div class="card"><div class="muted">版本 ' + VERSION + '</div><button class="btn ghost" onclick="A.update()">🔄 重新載入最新版(不會刪除記錄)</button><button class="btn ghost" id="inst" style="display:none" onclick="A.install()">📲 安裝到主畫面</button><button class="btn ghost" onclick="A.persist()">🔒 要求瀏覽器保留資料</button><button class="btn danger" onclick="A.reset()">清除全部資料</button></div>';
+    '<div class="card"><div class="muted">版本 ' + VERSION + ' · 記錄資料約 ' + Math.max(1, Math.round(JSON.stringify(S).length / 1024)) + ' KB</div><button class="btn ghost" onclick="A.update()">🔄 重新載入最新版(不會刪除記錄)</button><button class="btn ghost" id="inst" style="display:none" onclick="A.install()">📲 安裝到主畫面</button><button class="btn ghost" onclick="A.persist()">🔒 要求瀏覽器保留資料</button><button class="btn danger" onclick="A.reset()">清除全部資料</button></div>';
 }
 function vPlan() {
   const ph = phase();
@@ -416,9 +444,9 @@ function vPlan() {
   return h;
 }
 function vMe() {
-  const tabs = [['goal', '目標'], ['plan', '課表'], ['trip', '環島'], ['review', '回顧'], ['body', '身體'], ['set', '設定']];
-  const body = UI.me === 'goal' ? vGoal() : UI.me === 'plan' ? vPlan() : UI.me === 'trip' ? vTrip() : UI.me === 'review' ? vReview() : UI.me === 'body' ? vBody() : vSet();
-  return '<div class="chips">' + tabs.map(t => '<span class="chip ' + (UI.me === t[0] ? 'on' : '') + '" onclick="A.me(\'' + t[0] + '\')">' + t[1] + '</span>').join('') + '</div>' + body;
+  const tabs = [['goal', '目標'], ['plan', '課表'], ['trip', '環島'], ['review', '回顧'], ['hist', '歷史'], ['body', '身體'], ['set', '設定']];
+  const body = UI.me === 'goal' ? vGoal() : UI.me === 'plan' ? vPlan() : UI.me === 'trip' ? vTrip() : UI.me === 'hist' ? vHist() : UI.me === 'review' ? vReview() : UI.me === 'body' ? vBody() : vSet();
+  return '<div class="chips tabs">' + tabs.map(t => '<span class="chip ' + (UI.me === t[0] ? 'on' : '') + '" onclick="A.me(\'' + t[0] + '\')">' + t[1] + '</span>').join('') + '</div>' + body;
 }
 
 // ===== 渲染 =====
@@ -588,7 +616,38 @@ const A = {
     };
     fr.readAsText(f);
   },
-  reset() { if (confirm('確定清除全部資料?這無法復原。') && confirm('再確認一次:全部記錄、花園與圖鑑都會消失。')) { localStorage.removeItem(KEY); S = defState(); save(); render(); toast('已重置'); } },
+  resetDay() {
+    const k = UI.date; if (!S.days[k]) return toast('這天沒有記錄');
+    if (!confirm('要清除 ' + k + ' 這天的所有記錄,並扣回這天獲得的能量和金幣嗎?')) return;
+    wipeDay(k); UI.sub = null; save(); render(); toast('已清除這天記錄,獎勵已扣回');
+  },
+  hday(k) {
+    const d = S.days[k]; if (!d) return; const T = TYPES[dayType(k)];
+    const M = { good: '😀 健康', ok: '😐 普通', bad: '😬 重口味', none: '— 沒吃' }, df = d.diet || {};
+    const exs = Object.keys(S.logs).map(id => { const l = (S.logs[id] || []).find(x => x.date === k); return l && ITEMS[id] ? '<li>' + ITEMS[id].name + ':' + (l.w != null ? l.w + ' kg × ' : '') + (l.r != null ? l.r : '-') + '</li>' : ''; }).join('');
+    const dr = d.dr || drinkTotals(d), fb = d.fb, editable = k >= addDays(todayK(), -2);
+    modal('<h3>' + k + ' 週' + WD[pd(k).getDay()] + ' · ' + T.n + '</h3><ul><li>步數 ' + (d.steps || 0) + '</li>' +
+      (d.workoutDone ? '<li>🏋️ 完成訓練' + (fb ? '(辛苦程度 ' + fb.rpe + '、膝蓋 ' + fb.knee + '、腳踝 ' + fb.ankle + ')' : '') + '</li>' : '') +
+      (exs ? '<li>動作記錄<ul>' + exs + '</ul></li>' : '') +
+      (d.swim ? '<li>🏊 游泳 ' + (d.swimM || 0) + ' 公尺 / ' + (d.swimMin || 0) + ' 分鐘</li>' : '') +
+      '<li>午餐 ' + (M[df.lunch] || '-') + ' · 晚餐 ' + (M[df.dinner] || '-') + ' · 消夜 ' + (M[df.snack] || '-') + '</li>' +
+      '<li>水分約 ' + dr.f + ' cc、咖啡因約 ' + dr.caf + ' mg、含糖飲 ' + dr.sug + ' 杯</li>' +
+      '<li>當天獲得 ' + (d.e || 0) + ' ⚡ ' + (d.c || 0) + ' 🪙</li></ul>' +
+      (editable ? '<button class="btn" onclick="A.edit(\'' + k + '\')">去修改這天</button>' : '') +
+      '<button class="btn danger" onclick="A.delDay(\'' + k + '\')">刪除這天(扣回獎勵)</button>');
+  },
+  edit(k) { UI.date = k; A.tab('today'); },
+  delDay(k) {
+    if (!confirm('刪除 ' + k + ' 的所有記錄,並扣回當天獲得的能量和金幣?')) return;
+    wipeDay(k); save(); closeModal(); render(); toast('已刪除');
+  },
+  more() { UI.hn = (UI.hn || 30) + 30; render(); },
+  async reset() {
+    if (confirm('確定清除全部資料?這無法復原。') && confirm('再確認一次:全部記錄、花園與圖鑑都會消失。')) {
+      for (const g of S.gear) { try { await idb.del(g.id); } catch (e) { } }
+      localStorage.removeItem(KEY); S = defState(); UI.date = todayK(); UI.sub = null; save(); render(); toast('已重置為全新狀態');
+    }
+  },
   async persist() { try { const ok = navigator.storage && await navigator.storage.persist(); toast(ok ? '已要求保留資料' : '瀏覽器沒有同意,請定期備份'); } catch (e) { toast('此瀏覽器不支援'); } },
   me2(t) { UI.tab = 'me'; UI.me = t; UI.sub = null; render(); window.scrollTo(0, 0); },
   swim() {
@@ -625,7 +684,7 @@ window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); A.dp =
 document.addEventListener('DOMContentLoaded', () => {
   $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
   document.querySelectorAll('#nav button').forEach(b => b.addEventListener('click', () => A.tab(b.dataset.t)));
-  window.A = A; UI.date = todayK(); render();
+  window.A = A; UI.date = todayK(); compactOld(); render();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => { });
   // 跨日自動更新
   setInterval(() => { if (UI.date < addDays(todayK(), -2)) { UI.date = todayK(); render(); } }, 60000);
