@@ -1,0 +1,497 @@
+'use strict';
+const KEY = 'fitquest_v1';
+const $ = s => document.querySelector(s);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// ===== 日期工具 =====
+const z2 = n => String(n).padStart(2, '0');
+const dk = d => d.getFullYear() + '-' + z2(d.getMonth() + 1) + '-' + z2(d.getDate());
+const todayK = () => dk(new Date());
+const pd = k => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d); };
+const addDays = (k, n) => { const d = pd(k); d.setDate(d.getDate() + n); return dk(d); };
+const monday = k => { const d = pd(k); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return dk(d); };
+const WD = ['日', '一', '二', '三', '四', '五', '六'];
+const dayType = k => ({ 1: 'A', 2: 'R', 3: 'B', 4: 'C', 5: 'R', 6: 'W', 0: 'W' })[pd(k).getDay()];
+
+// ===== 狀態 =====
+function defState() {
+  return {
+    v: 1, start: todayK(), energy: 0, coins: 60, days: {}, logs: {}, col: {}, weekly: {}, gear: [],
+    garden: { eggs: [{ id: 1, r: 0, inv: 0, need: EGG_NEED[0], wilted: false }], trees: [{ id: 2, r: 0, inv: 0, need: TREE_NEED[0], wilted: false }], slots: { egg: 2, tree: 2 } },
+    body: [{ date: '2026-11-23', w: 101.2, fat: 35.6, musc: 36.2, waist: 114.2 }],
+    goal: { w: 85, date: '2027-08-31' }, lastBackup: null, nid: 3
+  };
+}
+function load() {
+  try { const r = localStorage.getItem(KEY); if (r) return Object.assign(defState(), JSON.parse(r)); } catch (e) { }
+  return defState();
+}
+let S = load();
+function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('儲存失敗,請先備份資料'); } }
+const UI = { tab: 'today', sub: null, date: todayK(), me: 'goal', gq: '', gf: '全部', gid: null, gearTab: 'lib', colf: 'all', fin: { rpe: 5, knee: 0, ankle: 0 } };
+
+function day(k) { if (!S.days[k]) S.days[k] = { claimed: {}, diet: {} }; const d = S.days[k]; if (!d.claimed) d.claimed = {}; if (!d.diet) d.diet = {}; return d; }
+
+// ===== 獎勵 =====
+function award(k, key, e, c, msg) {
+  const d = day(k);
+  if (d.claimed[key]) return false;
+  d.claimed[key] = 1; S.energy += e; S.coins += c; d.e = (d.e || 0) + e; d.c = (d.c || 0) + c;
+  toast('+' + e + ' ⚡ ' + (c ? '+' + c + ' 🪙 ' : '') + (msg || ''));
+  return true;
+}
+
+// ===== 穩定週數與階段 =====
+function weekSessions(mk) { let n = 0; for (let i = 0; i < 7; i++) { const d = S.days[addDays(mk, i)]; if (d && d.workoutDone) n++; } return n; }
+function effectiveWeeks() {
+  let n = 0; const cur = monday(todayK());
+  for (let m = monday(S.start); m < cur; m = addDays(m, 7)) if (weekSessions(m) >= 2) n++;
+  return n;
+}
+function phase() { const w = effectiveWeeks(); return w < 4 ? 0 : w < 12 ? 1 : 2; }
+const PHASE_NAME = ['動作學習期', '基礎期', '進階期'];
+
+// ===== 枯萎機制(只計平日,可用免死牌) =====
+function missedWorkdays() {
+  const t = todayK(); const dt = S.days[t];
+  if (dt && dt.e > 0) return 0;
+  let n = 0;
+  for (let i = 1; i <= 30; i++) {
+    const k = addDays(t, -i); if (k < S.start) break;
+    const d = S.days[k]; if (d && d.e > 0) break;
+    if (d && d.excused) continue;
+    const w = pd(k).getDay(); if (w >= 1 && w <= 5) n++;
+  }
+  return n;
+}
+function healthLevel() { const m = missedWorkdays(); return m >= 5 ? 2 : m >= 3 ? 1 : 0; }
+function updateWilt() {
+  if (healthLevel() === 2) { let ch = false; [...S.garden.eggs, ...S.garden.trees].forEach(x => { if (!x.wilted) { x.wilted = true; ch = true; } }); if (ch) save(); }
+}
+function excusesThisWeek() { let n = 0; const m = monday(todayK()); for (let i = 0; i < 7; i++) { const d = S.days[addDays(m, i)]; if (d && d.excused) n++; } return n; }
+
+// ===== 照片(IndexedDB) =====
+const idb = {
+  open() { return new Promise((res, rej) => { const r = indexedDB.open('fq', 1); r.onupgradeneeded = () => r.result.createObjectStore('ph'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); },
+  async put(k, v) { const db = await this.open(); return new Promise((res, rej) => { const t = db.transaction('ph', 'readwrite'); t.objectStore('ph').put(v, k); t.oncomplete = res; t.onerror = () => rej(t.error); }); },
+  async get(k) { const db = await this.open(); return new Promise((res, rej) => { const q = db.transaction('ph').objectStore('ph').get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); },
+  async del(k) { const db = await this.open(); return new Promise((res, rej) => { const t = db.transaction('ph', 'readwrite'); t.objectStore('ph').delete(k); t.oncomplete = res; t.onerror = () => rej(t.error); }); }
+};
+function resizeImg(file) {
+  return new Promise((res, rej) => {
+    const img = new Image(); const url = URL.createObjectURL(file);
+    img.onload = () => {
+      const s = Math.min(1, 640 / Math.max(img.width, img.height)); const c = document.createElement('canvas');
+      c.width = Math.round(img.width * s); c.height = Math.round(img.height * s); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url); c.toBlob(b => b ? res(b) : rej(new Error('fail')), 'image/jpeg', 0.8);
+    };
+    img.onerror = () => rej(new Error('img')); img.src = url;
+  });
+}
+async function hydratePhotos() {
+  for (const im of document.querySelectorAll('img[data-ph]')) {
+    try { const b = await idb.get(im.dataset.ph); if (b) im.src = URL.createObjectURL(b); } catch (e) { }
+  }
+}
+
+// ===== 介面小工具 =====
+function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2400); }
+function modal(h) { $('#modal').innerHTML = '<div class="mbox">' + h + '<button class="btn ghost" onclick="A.close()">關閉</button></div>'; $('#modal').classList.add('show'); }
+function closeModal() { $('#modal').classList.remove('show'); }
+function bar(p) { return '<div class="bar"><i style="width:' + Math.max(0, Math.min(100, p)) + '%"></i></div>'; }
+
+// ===== 動畫示意 =====
+function animSvg(type) {
+  if (!type) return '';
+  const path = (vals, extra) => '<path fill="none" stroke="#2f8f5b" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" d="' + vals[0] + '"><animate attributeName="d" values="' + vals.join(';') + ';' + vals[0] + '" dur="3.2s" repeatCount="indefinite"/></path>';
+  const head = (p) => '<circle r="7" fill="#2f8f5b" cx="' + p[0][0] + '" cy="' + p[0][1] + '"><animate attributeName="cx" values="' + p.map(x => x[0]).join(';') + ';' + p[0][0] + '" dur="3.2s" repeatCount="indefinite"/><animate attributeName="cy" values="' + p.map(x => x[1]).join(';') + ';' + p[0][1] + '" dur="3.2s" repeatCount="indefinite"/></circle>';
+  const seatBody = 'M60 92 L62 70 L40 68 L44 40';
+  const defs = {
+    legs: { b: ['M50 90 L50 65 L50 45 L50 22', 'M50 90 L68 68 L40 66 L50 40'], h: [[50, 12], [54, 30]], a: ['M50 22 L62 30', 'M50 40 L62 46'] },
+    hinge: { b: ['M50 90 L50 65 L50 45 L50 22', 'M50 90 L52 68 L38 52 L70 46'], h: [[50, 12], [78, 44]], a: ['M50 22 L50 48', 'M70 46 L68 74'] },
+    push: { b: [seatBody, seatBody], h: [[46, 28], [46, 28]], a: ['M44 40 L52 52 L60 42', 'M44 40 L66 40 L88 40'] },
+    pull: { b: [seatBody, seatBody], h: [[46, 28], [46, 28]], a: ['M44 40 L56 22 L62 6', 'M44 40 L62 46 L60 30'] }
+  };
+  let inner;
+  if (type === 'plank') inner = '<path fill="none" stroke="#2f8f5b" stroke-width="4" stroke-linecap="round" d="M15 82 L45 76 L82 70 L84 84"/><circle cx="90" cy="66" r="7" fill="#2f8f5b"/>';
+  else { const x = defs[type]; inner = path(x.b) + path(x.a) + head(x.h); }
+  return '<svg class="anim" viewBox="0 0 120 100"><line x1="10" y1="94" x2="110" y2="94" stroke="#c9d6cc" stroke-width="2"/>' + inner + '<text x="60" y="99" font-size="6" text-anchor="middle" fill="#7a8a7f">示意動畫(簡化版)</text></svg>';
+}
+
+function itemHtml(id) {
+  const it = ITEMS[id];
+  return '<h3>' + esc(it.name) + ' <small>' + esc(it.en) + '</small></h3><p class="muted">' + esc(it.kind) + ' · ' + esc(it.muscle) + (it.alias ? ' · 也叫:' + esc(it.alias) : '') + '</p>' + animSvg(it.anim) +
+    '<h4>怎麼做</h4><ol>' + it.steps.map(s => '<li>' + esc(s) + '</li>').join('') + '</ol>' +
+    '<h4>常見錯誤</h4><ul>' + it.mistakes.map(s => '<li>' + esc(s) + '</li>').join('') + '</ul>' +
+    '<p class="tipbox">💡 ' + esc(it.tip) + '</p>' + (it.knee ? '<p class="warnbox">🦵 膝蓋會痛時請減輕重量、縮小動作幅度,連續痛感偏高就先停止這個動作。</p>' : '');
+}
+
+// ===== 今日頁 =====
+function dateChips() {
+  const t = todayK();
+  return '<div class="chips">' + [0, -1, -2].map(i => { const k = addDays(t, i); return '<span class="chip ' + (UI.date === k ? 'on' : '') + '" onclick="A.setDate(\'' + k + '\')">' + (i === 0 ? '今天' : i === -1 ? '昨天' : '前天') + ' 週' + WD[pd(k).getDay()] + '</span>'; }).join('') + '</div>';
+}
+function task(icon, title, sub, reward, done, body) {
+  return '<div class="card task ' + (done ? 'done' : '') + '"><div class="row"><div><b>' + icon + ' ' + title + '</b><div class="muted">' + sub + '</div></div><div class="rw">' + (done ? '✅' : reward) + '</div></div>' + (body || '') + '</div>';
+}
+function vToday() {
+  const k = UI.date, d = day(k), t = dayType(k), T = TYPES[t];
+  let h = dateChips();
+  const lvl = healthLevel(), m = missedWorkdays();
+  if (lvl === 2) h += '<div class="warnbox">🥀 已經 ' + m + ' 個平日沒有運動,花園裡的蛋冷掉了、樹枯萎了。到「花園」用能量就能救回來,圖鑑裡的收藏不會消失。</div>';
+  else if (lvl === 1) h += '<div class="warnbox">🍂 已經 ' + m + ' 個平日沒打卡,樹葉開始變黃。今天完成任何一項就會恢復。</div>';
+  if (!S.lastBackup || (Date.now() - S.lastBackup) > 14 * 864e5) h += '<div class="tipbox">💾 已超過 14 天沒有備份了。到「我的 → 設定」匯出備份,換手機或清除資料時才不會遺失。</div>';
+  h += '<div class="hero"><div class="big">' + T.e + ' ' + (k === todayK() ? '今天' : k) + ' · ' + T.n + '</div><div class="muted">' + T.d + '</div><div class="muted">目前階段:' + PHASE_NAME[phase()] + '</div></div>';
+  if (d.excused) h += '<div class="tipbox">🛌 這天已使用免死牌,不會被計入中斷。</div>';
+
+  if (T.sess) {
+    const P = SESS[t]; const done = d.sess;
+    const cnt = P.ex.filter(x => d.ex && d.ex[x.id] && d.ex[x.id].done).length;
+    h += task('🏋️', T.n + '訓練', '共 ' + P.ex.length + ' 項,已完成 ' + cnt + ' 項', '+' + T.e1 + '⚡ +' + T.c1 + '🪙', done,
+      '<button class="btn" onclick="A.openSession()">' + (done ? '再看一次課表' : '開始訓練 →') + '</button>');
+  }
+  // 步數
+  const st = d.steps || 0;
+  h += task('👟', '步數', '6000 / 8000 / 10000 三階段獎勵', '最多 +15⚡ +5🪙', st >= 10000,
+    '<div class="inrow"><input type="number" inputmode="numeric" id="steps" placeholder="今天走了幾步" value="' + (st || '') + '"><button class="btn sm" onclick="A.steps()">記錄</button></div>' + bar(st / 100) +
+    '<div class="muted">' + st + ' / 10000 步' + (st >= 6000 ? ' · 已達 6000' : '') + (st >= 8000 ? ' · 已達 8000' : '') + '</div>');
+  // 飲食
+  const meals = [['lunch', '午餐'], ['dinner', '晚餐'], ['snack', '消夜']];
+  const opts = [['good', '😀 健康'], ['ok', '😐 普通'], ['bad', '😬 重口味'], ['none', '— 沒吃']];
+  let dh = meals.map(mm => '<div class="meal"><span>' + mm[1] + '</span><div class="seg">' + opts.map(o => '<span class="' + (d.diet[mm[0]] === o[0] ? 'on' : '') + '" onclick="A.meal(\'' + mm[0] + '\',\'' + o[0] + '\')">' + o[1] + '</span>').join('') + '</div></div>').join('');
+  dh += '<div class="inrow"><label class="ck"><input type="checkbox" ' + (d.protein ? 'checked' : '') + ' onchange="A.flag(\'protein\',this.checked,3,0,\'蛋白質\')"> 蛋白質有吃夠(每餐一個手掌)</label></div>' +
+    '<div class="inrow"><label class="ck"><input type="checkbox" ' + (d.water ? 'checked' : '') + ' onchange="A.flag(\'water\',this.checked,2,0,\'喝水\')"> 水喝足(約 2000 cc)</label></div>';
+  if (t !== 'R' && t !== 'W' || true) dh += '<div class="muted">🌙 想吃消夜的話:' + SNACKS.slice(0, 3).join('、') + ' 等,份量小一點就好。</div>';
+  const dietDone = d.diet.lunch && d.diet.dinner;
+  h += task('🍱', '飲食打卡', '健康餐 +4⚡、普通 +1⚡;午晚餐都記錄 +5🪙', '', dietDone && d.claimed.dietday, dh);
+  // 伸展 / 游泳 / 周末活動
+  h += task('🧘', '伸展 5 分鐘', '大腿前後側、小腿、胸、背,每個約 30 秒', '+3⚡', d.stretch,
+    d.stretch ? '' : '<button class="btn sm" onclick="A.flag(\'stretch\',true,3,0,\'伸展\')">完成了</button>');
+  h += task('🏊', '游泳(選配)', '建議安排在中午前,二、四、五比較有空', '+25⚡ +15🪙', d.swim,
+    d.swim ? '' : '<button class="btn sm" onclick="A.flag(\'swim\',true,25,15,\'游泳\')">今天有游泳</button>');
+  if (t === 'W') h += task('☀️', '放鬆日活動', '散步、爬山、騎車等任何有動 20 分鐘以上', '+20⚡ +10🪙', d.activity,
+    d.activity ? '' : '<button class="btn sm" onclick="A.flag(\'activity\',true,20,10,\'活動\')">有動!</button>');
+  // 免死牌
+  const left = 2 - excusesThisWeek();
+  if (!d.excused) h += '<div class="card"><div class="muted">身體不舒服或臨時加班?可以用免死牌,這天不算中斷(本週剩 ' + left + ' 張)。</div><button class="btn ghost sm" ' + (left <= 0 ? 'disabled' : '') + ' onclick="A.excuse()">使用免死牌</button></div>';
+  return h;
+}
+
+// ===== 課表頁 =====
+function suggest(x) {
+  const it = ITEMS[x.id]; const L = (S.logs[x.id] || []).filter(l => l.date !== UI.date); const last = L[L.length - 1];
+  if (!last) return '首次練習:選一個「能輕鬆做 ' + x.reps[1] + ' ' + (x.unit || '下') + '」的重量,寧輕勿重。';
+  const fb = (S.days[last.date] && S.days[last.date].fb) || {};
+  const prev = L[L.length - 2]; const fbp = prev && S.days[prev.date] && S.days[prev.date].fb || {};
+  if (x.unit === '秒') return last.r >= x.reps[1] ? '上次撐到 ' + last.r + ' 秒 → 今天試著再多 5 秒。' : '上次 ' + last.r + ' 秒 → 今天目標 ' + x.reps[1] + ' 秒。';
+  if (it.knee && fb.knee >= 4 && fbp.knee >= 4 && last.w) return '⚠️ 膝蓋連續兩次痛感偏高 → 建議降到 ' + (Math.round(last.w * 0.9 * 2) / 2) + 'kg,並縮小動作幅度;若持續請找復健科或骨科檢查。';
+  if (!last.w) return '上次沒有記錄重量,今天記一下吧。';
+  if (it.knee && fb.knee >= 4) return '上次膝蓋有點痛 → 維持 ' + last.w + 'kg,不要加重,注意膝蓋與腳尖同方向。';
+  const inc = it.muscle === '下肢' ? 5 : 2.5;
+  if (last.r >= x.reps[1] && (fb.rpe || 5) <= 8) return '上次 ' + last.w + 'kg × ' + last.r + ' → 今天可以試 ' + (last.w + inc) + 'kg。';
+  return '上次 ' + last.w + 'kg × ' + last.r + ' → 維持重量,目標每組都做到 ' + x.reps[1] + ' 下。';
+}
+function exRow(x, ph) {
+  const it = ITEMS[x.id]; const d = day(UI.date); const e = (d.ex && d.ex[x.id]) || {};
+  if (x.cardio) return '<div class="card ex ' + (e.done ? 'done' : '') + '"><div class="row"><div onclick="A.item(\'' + x.id + '\')"><b>' + it.name + '</b> <span class="tag">ⓘ</span></div><b>' + x.min + ' 分鐘輕鬆走</b></div><button class="btn sm" onclick="A.togEx(\'' + x.id + '\')">' + (e.done ? '已完成 ✔' : '完成') + '</button></div>';
+  const timed = x.unit === '秒';
+  return '<div class="card ex ' + (e.done ? 'done' : '') + '"><div class="row"><div onclick="A.item(\'' + x.id + '\')"><b>' + it.name + '</b> <span class="tag">ⓘ 教學</span></div><b>' + x.sets[ph] + ' 組 × ' + x.reps[0] + '~' + x.reps[1] + ' ' + (x.unit || '下') + '</b></div>' +
+    '<div class="sug">' + suggest(x) + '</div><div class="inrow">' +
+    (timed ? '' : '<input type="number" inputmode="decimal" step="0.5" placeholder="重量 kg" value="' + (e.w != null ? e.w : '') + '" onchange="A.setEx(\'' + x.id + '\',\'w\',this.value)">') +
+    '<input type="number" inputmode="numeric" placeholder="每組最少做幾' + (timed ? '秒' : '下') + '" value="' + (e.r != null ? e.r : '') + '" onchange="A.setEx(\'' + x.id + '\',\'r\',this.value)">' +
+    '<button class="btn sm" onclick="A.togEx(\'' + x.id + '\')">' + (e.done ? '已完成 ✔' : '完成') + '</button></div></div>';
+}
+function vSession() {
+  const k = UI.date, t = dayType(k), T = TYPES[t], P = SESS[t], ph = phase();
+  return '<div class="back" onclick="A.back()">← 回到今日</div><h2>' + T.e + ' ' + T.n + '</h2><p class="muted">階段:' + PHASE_NAME[ph] + ' · 每組休息 90~120 秒 · 全程不超過 1 小時</p>' +
+    '<div class="tipbox">🔥 熱身:' + P.warm + '</div>' + P.ex.map(x => exRow(x, ph)).join('') +
+    '<div class="row"><button class="btn ghost" onclick="A.rest(90)">⏱ 休息 90 秒</button><button class="btn" onclick="A.finish()">完成訓練 ✔</button></div>' +
+    '<p class="muted">痛感規則:膝蓋或腳踝痛感超過 3 分就停止該動作,不要硬撐。</p>';
+}
+
+// ===== 花園 =====
+function itemCard(x, kind) {
+  const isEgg = kind === 'egg'; const need = x.need; const p = x.inv / need * 100; const left = Math.max(0, S.energy);
+  const icon = x.wilted ? (isEgg ? '🥶' : '🥀') : (isEgg ? '🥚' : (p >= 60 ? '🌳' : p >= 25 ? '🌿' : '🌱'));
+  let btns;
+  if (x.wilted) btns = '<button class="btn sm" onclick="A.revive(\'' + kind + '\',' + x.id + ')">花 20⚡ ' + (isEgg ? '暖回來' : '救活') + '</button>';
+  else btns = '<button class="btn sm" ' + (left < 10 ? 'disabled' : '') + ' onclick="A.feed(\'' + kind + '\',' + x.id + ',10)">+10⚡</button><button class="btn sm" ' + (left < 50 ? 'disabled' : '') + ' onclick="A.feed(\'' + kind + '\',' + x.id + ',50)">+50⚡</button><button class="btn sm" ' + (left < 1 ? 'disabled' : '') + ' onclick="A.feed(\'' + kind + '\',' + x.id + ',-1)">全部</button>';
+  return '<div class="card gi"><div class="gico">' + icon + '</div><div class="gb"><b style="color:' + RAR_COLOR[x.r] + '">' + RAR[x.r] + (isEgg ? '蛋' : '樹苗') + '</b>' + (healthLevel() === 1 && !x.wilted ? ' 🍂' : '') + bar(p) + '<div class="muted">' + x.inv + ' / ' + need + ' ⚡' + (x.wilted ? ' · ' + (isEgg ? '蛋冷掉了' : '枯萎了') : '') + '</div><div class="inrow">' + btns + '</div></div></div>';
+}
+function vGarden() {
+  const G = S.garden; const ew = effectiveWeeks();
+  let h = '<h2>🌱 花園</h2><p class="muted">運動賺的能量(⚡)用來孵蛋、種樹;金幣(🪙)用來買蛋和樹苗。穩定運動的週數越多,越稀有的蛋才會解鎖。</p>';
+  h += '<h3>🥚 孵蛋(' + G.eggs.length + '/' + G.slots.egg + ' 格)</h3>' + (G.eggs.map(x => itemCard(x, 'egg')).join('') || '<div class="card muted">空的,到下面的商店買一顆蛋吧。</div>');
+  h += '<h3>🌲 種樹(' + G.trees.length + '/' + G.slots.tree + ' 格)</h3>' + (G.trees.map(x => itemCard(x, 'tree')).join('') || '<div class="card muted">空的,到下面的商店買一株樹苗吧。</div>');
+  h += '<h3>🛒 商店</h3><p class="muted">目前累積 ' + ew + ' 個穩定週(每週訓練至少 2 次算一週)</p>';
+  for (let r = 0; r < 5; r++) {
+    const lock = ew < UNLOCK_WEEKS[r];
+    h += '<div class="card shop ' + (lock ? 'lock' : '') + '"><b style="color:' + RAR_COLOR[r] + '">' + RAR[r] + '</b>' + (lock ? '<div class="muted">🔒 需要累積 ' + UNLOCK_WEEKS[r] + ' 個穩定週(還差 ' + (UNLOCK_WEEKS[r] - ew) + ' 週)</div>' : '<div class="inrow"><button class="btn sm" onclick="A.buy(\'egg\',' + r + ')">🥚 蛋 ' + EGG_COST[r] + '🪙 · 需 ' + EGG_NEED[r] + '⚡</button><button class="btn sm" onclick="A.buy(\'tree\',' + r + ')">🌱 樹苗 ' + TREE_COST[r] + '🪙 · 需 ' + TREE_NEED[r] + '⚡</button></div>') + '</div>';
+  }
+  const ec = 150 * (G.slots.egg - 1), tc = 150 * (G.slots.tree - 1);
+  h += '<h3>🏡 擴充格子</h3><div class="inrow">' + (G.slots.egg < 5 ? '<button class="btn sm" onclick="A.slot(\'egg\')">蛋格 +1(' + ec + '🪙)</button>' : '') + (G.slots.tree < 5 ? '<button class="btn sm" onclick="A.slot(\'tree\')">樹格 +1(' + tc + '🪙)</button>' : '') + '</div>';
+  return h;
+}
+
+// ===== 圖鑑 =====
+function vCol() {
+  const f = UI.colf; const list = SPECIES.filter(s => f === 'all' || s.t === f);
+  const own = SPECIES.filter(s => S.col[s.id]).length;
+  let h = '<h2>📖 圖鑑 <small>' + own + ' / ' + SPECIES.length + '</small></h2>' + bar(own / SPECIES.length * 100);
+  h += '<div class="chips">' + [['all', '全部'], ['a', '🐾 動物'], ['p', '🌿 植物']].map(c => '<span class="chip ' + (f === c[0] ? 'on' : '') + '" onclick="A.colf(\'' + c[0] + '\')">' + c[1] + '</span>').join('') + '</div>';
+  for (let r = 4; r >= 0; r--) {
+    const g = list.filter(s => s.r === r); if (!g.length) continue;
+    h += '<h4 style="color:' + RAR_COLOR[r] + '">' + RAR[r] + ' ' + g.filter(s => S.col[s.id]).length + '/' + g.length + '</h4><div class="grid">' +
+      g.map(s => S.col[s.id] ? '<div class="sp" onclick="A.sp(\'' + s.id + '\')"><div class="em">' + s.em + '</div><div>' + s.name + '</div>' + (S.col[s.id] > 1 ? '<small>×' + S.col[s.id] + '</small>' : '') + '</div>' : '<div class="sp unk"><div class="em">❔</div><div>???</div></div>').join('') + '</div>';
+  }
+  return h;
+}
+
+// ===== 器材 =====
+function vGear() {
+  let h = '<h2>🏋️ 器材與動作</h2><div class="chips"><span class="chip ' + (UI.gearTab === 'lib' ? 'on' : '') + '" onclick="A.gtab(\'lib\')">動作圖鑑</span><span class="chip ' + (UI.gearTab === 'mine' ? 'on' : '') + '" onclick="A.gtab(\'mine\')">我的健身房</span></div>';
+  if (UI.gid) return '<div class="back" onclick="A.gid(null)">← 返回</div>' + itemHtml(UI.gid);
+  if (UI.gearTab === 'mine') {
+    h += '<div class="card"><b>➕ 加入我的器材</b><p class="muted">在健身房拍下器材,取個名字存起來。不確定怎麼用的話,把照片傳給 Claude 詢問,再把使用方式記在備註。</p>' +
+      '<input id="gname" placeholder="器材名稱(例如:靠窗那台下拉機)"><input id="gnote" placeholder="備註(使用心得、座位高度等)"><select id="glink"><option value="">對應的動作(選填)</option>' + Object.keys(ITEMS).map(id => '<option value="' + id + '">' + ITEMS[id].name + '</option>').join('') + '</select><input type="file" id="gphoto" accept="image/*" capture="environment"><button class="btn" onclick="A.addGear()">儲存</button></div>';
+    h += S.gear.map(g => '<div class="card gearc">' + (g.photo ? '<img data-ph="' + g.id + '" alt="">' : '') + '<div><b>' + esc(g.name) + '</b><div class="muted">' + esc(g.note) + '</div>' + (g.link ? '<span class="tag" onclick="A.gid(\'' + g.link + '\')">看「' + ITEMS[g.link].name + '」教學 →</span>' : '') + '<br><span class="tag" onclick="A.delGear(' + g.id + ')">刪除</span></div></div>').join('') || '<p class="muted">還沒有加入器材。</p>';
+    return h;
+  }
+  h += '<input id="gq" placeholder="搜尋名稱,例如:腿推、下拉" value="' + esc(UI.gq) + '" oninput="A.gq(this.value)">';
+  h += '<div class="chips">' + ['全部', '下肢', '胸背肩', '核心', '有氧'].map(c => '<span class="chip ' + (UI.gf === c ? 'on' : '') + '" onclick="A.gf(\'' + c + '\')">' + c + '</span>').join('') + '</div><div id="glist">' + gearList() + '</div>';
+  return h;
+}
+function gearList() {
+  const q = UI.gq.trim().toLowerCase();
+  return Object.keys(ITEMS).filter(id => { const it = ITEMS[id]; return (UI.gf === '全部' || it.muscle === UI.gf) && (!q || (it.name + it.en + (it.alias || '')).toLowerCase().includes(q)); })
+    .map(id => { const it = ITEMS[id]; return '<div class="card" onclick="A.gid(\'' + id + '\')"><b>' + it.name + '</b> <span class="tag">' + it.kind + '</span><div class="muted">' + it.en + ' · ' + it.muscle + (it.knee ? ' · 🦵 注意膝蓋' : '') + '</div></div>'; }).join('') || '<p class="muted">找不到,可以換個關鍵字,或把照片傳給 Claude 辨識。</p>';
+}
+
+// ===== 我的 =====
+function latestBody() { return S.body[S.body.length - 1]; }
+function chart() {
+  const b = S.body; if (b.length < 2) return '<p class="muted">至少要有 2 筆記錄才會畫出趨勢圖。</p>';
+  const ws = b.map(x => x.w), mn = Math.min(...ws, S.goal.w) - 2, mx = Math.max(...ws) + 2;
+  const X = i => 20 + i * (260 / (b.length - 1)), Y = v => 10 + (mx - v) / (mx - mn) * 100;
+  return '<svg viewBox="0 0 300 130" class="chart"><line x1="20" x2="280" y1="' + Y(S.goal.w) + '" y2="' + Y(S.goal.w) + '" stroke="#d98a00" stroke-dasharray="4"/><polyline fill="none" stroke="#2f8f5b" stroke-width="2.5" points="' + b.map((x, i) => X(i) + ',' + Y(x.w)).join(' ') + '"/>' + b.map((x, i) => '<circle cx="' + X(i) + '" cy="' + Y(x.w) + '" r="3" fill="#2f8f5b"/><text x="' + X(i) + '" y="' + (Y(x.w) - 6) + '" font-size="8" text-anchor="middle">' + x.w + '</text>').join('') + '<text x="282" y="' + (Y(S.goal.w) + 3) + '" font-size="8" fill="#d98a00">目標</text></svg>';
+}
+function vGoal() {
+  const lb = latestBody(), g = S.goal, first = S.body[0], t = todayK();
+  const left = Math.max(0, lb.w - g.w), days = Math.max(1, (pd(g.date) - pd(t)) / 864e5), per = left / days * 7;
+  const prog = first.w > g.w ? Math.max(0, Math.min(100, (first.w - lb.w) / (first.w - g.w) * 100)) : 100;
+  const now = pd(t), mEnd = dk(new Date(now.getFullYear(), now.getMonth() + 1, 0)), mStart = dk(new Date(now.getFullYear(), now.getMonth(), 1));
+  const frac = Math.max(0, Math.min(1, (pd(mEnd) - pd(first.date)) / Math.max(1, (pd(g.date) - pd(first.date)))));
+  const mt = Math.max(g.w, first.w - (first.w - g.w) * frac).toFixed(1);
+  let sess = 0, stepsN = 0, stepsSum = 0;
+  for (let k = mStart; k <= mEnd; k = addDays(k, 1)) { const d = S.days[k]; if (d) { if (d.workoutDone) sess++; if (d.steps) { stepsN++; stepsSum += d.steps; } } }
+  const avg = stepsN ? Math.round(stepsSum / stepsN) : 0; const mo = now.getMonth() + 1;
+  const stage = (now.getFullYear() === 2026 || mo <= 3) ? '建立習慣:每週練 3 次、步數平均 8000 以上' : mo <= 7 ? '增加耐力:每月安排一次 10~15 公里的長距離步行' : '環島準備:每月 2 次 15~20 公里步行,穿同一雙鞋練習';
+  return '<div class="card"><b>🎯 長期目標</b><div class="big">' + g.date.slice(0, 7) + ' 後約 ' + g.w + ' kg</div><div class="muted">目前 ' + lb.w + ' kg(' + lb.date + '),還差 ' + left.toFixed(1) + ' kg,平均每週約 ' + per.toFixed(2) + ' kg</div>' + bar(prog) + '<div class="muted">目標:有良好體能,10 月後可徒步環島</div></div>' +
+    '<div class="card"><b>📅 本月中期目標</b><ul><li>月底體重約 ' + mt + ' kg(只當參考,每天體重會上下波動)</li><li>訓練 ' + sess + ' / 10 次</li><li>平均步數 ' + avg + ' / 8000</li><li>階段重點:' + stage + '</li></ul></div>' +
+    '<div class="card"><b>📈 體重趨勢</b>' + chart() + '</div>';
+}
+function weekStats(mk) {
+  let s = 0, st = 0, sn = 0, good = 0, e = 0;
+  for (let i = 0; i < 7; i++) { const d = S.days[addDays(mk, i)]; if (!d) continue; if (d.workoutDone) s++; if (d.steps) { st += d.steps; sn++; } ['lunch', 'dinner', 'snack'].forEach(m => { if (d.diet && d.diet[m] === 'good') good++; }); e += d.e || 0; }
+  return { s, avg: sn ? Math.round(st / sn) : 0, good, e };
+}
+function vReview() {
+  const cur = monday(todayK()); const weeks = [addDays(cur, -7), cur]; let h = '';
+  weeks.forEach((mk, i) => {
+    const w = weekStats(mk), claimed = S.weekly['chest_' + mk];
+    h += '<div class="card"><b>' + (i ? '本週' : '上週') + ' ' + mk.slice(5) + ' 起</b><ul><li>訓練 ' + w.s + ' 次(目標 3 次)</li><li>平均步數 ' + w.avg + '</li><li>健康餐 ' + w.good + ' 餐</li><li>賺到能量 ' + w.e + ' ⚡</li></ul>' +
+      (claimed ? '<div class="muted">🎁 已領取週獎勵</div>' : w.s >= 2 ? '<button class="btn" onclick="A.chest(\'' + mk + '\')">🎁 領取週獎勵(' + (w.s >= 3 ? '+50🪙 +20⚡' : '+25🪙') + ')</button>' : '<div class="muted">本週訓練滿 2 次可領獎勵(3 次更多)</div>') + '</div>';
+  });
+  const ew = effectiveWeeks();
+  h += '<h3>🏆 階段獎勵</h3><p class="muted">累積穩定週數:' + ew + '(每週訓練至少 2 次)</p>';
+  PHASE_REWARDS.forEach((p, i) => { const got = S.weekly['ph' + i]; h += '<div class="card row"><div><b>' + p[2] + '</b><div class="muted">累積 ' + p[0] + ' 週 → 免費' + RAR[p[1]] + '蛋</div></div>' + (got ? '<span>✅</span>' : ew >= p[0] ? '<button class="btn sm" onclick="A.phaseGift(' + i + ')">領取</button>' : '<span class="muted">' + ew + '/' + p[0] + '</span>') + '</div>'; });
+  return h;
+}
+function vBody() {
+  const rows = S.body.slice().reverse().map(b => '<tr><td>' + b.date.slice(2) + '</td><td>' + b.w + '</td><td>' + (b.fat != null ? b.fat : '-') + '</td><td>' + (b.musc != null ? b.musc : '-') + '</td><td>' + (b.waist != null ? b.waist : '-') + '</td></tr>').join('');
+  return '<div class="card"><b>➕ 新增身體記錄</b><p class="muted">建議每月一次(同一台體脂機、同樣時間)。每月第一次記錄 +30⚡ +100🪙。</p><input id="bw" type="number" step="0.1" inputmode="decimal" placeholder="體重 kg"><input id="bf" type="number" step="0.1" inputmode="decimal" placeholder="體脂率 %(選填)"><input id="bm" type="number" step="0.1" inputmode="decimal" placeholder="骨骼肌 kg(選填)"><input id="bwa" type="number" step="0.1" inputmode="decimal" placeholder="腰圍 cm(選填)"><button class="btn" onclick="A.addBody()">儲存</button></div><div class="card"><table><tr><th>日期</th><th>體重</th><th>體脂%</th><th>肌肉</th><th>腰圍</th></tr>' + rows + '</table></div>';
+}
+function vSet() {
+  return '<div class="card"><b>💾 備份與換手機</b><p class="muted">資料存在這支手機的瀏覽器裡。換手機前先匯出備份檔,在新手機打開同一個網址後匯入即可。上次備份:' + (S.lastBackup ? new Date(S.lastBackup).toLocaleDateString() : '還沒有') + '</p><button class="btn" onclick="A.exp()">匯出備份檔</button><input type="file" id="imp" accept=".json,application/json" onchange="A.imp(this)"></div>' +
+    '<div class="card"><b>🎯 目標設定</b><div class="inrow"><input id="gw" type="number" step="0.5" value="' + S.goal.w + '"><input id="gd" type="date" value="' + S.goal.date + '"></div><button class="btn sm" onclick="A.setGoal()">更新長期目標</button></div>' +
+    '<div class="card"><button class="btn ghost" id="inst" style="display:none" onclick="A.install()">📲 安裝到主畫面</button><button class="btn ghost" onclick="A.persist()">🔒 要求瀏覽器保留資料</button><button class="btn danger" onclick="A.reset()">清除全部資料</button></div>';
+}
+function vMe() {
+  const tabs = [['goal', '目標'], ['review', '回顧'], ['body', '身體'], ['set', '設定']];
+  const body = UI.me === 'goal' ? vGoal() : UI.me === 'review' ? vReview() : UI.me === 'body' ? vBody() : vSet();
+  return '<div class="chips">' + tabs.map(t => '<span class="chip ' + (UI.me === t[0] ? 'on' : '') + '" onclick="A.me(\'' + t[0] + '\')">' + t[1] + '</span>').join('') + '</div>' + body;
+}
+
+// ===== 渲染 =====
+function render() {
+  updateWilt();
+  const v = $('#view'); let h = '';
+  if (UI.tab === 'today') h = UI.sub === 'session' ? vSession() : vToday();
+  else if (UI.tab === 'garden') h = vGarden();
+  else if (UI.tab === 'col') h = vCol();
+  else if (UI.tab === 'gear') h = vGear();
+  else h = vMe();
+  v.innerHTML = h;
+  const lvl = healthLevel();
+  $('#stat').innerHTML = '<span>⚡ ' + S.energy + '</span><span>🪙 ' + S.coins + '</span><span>' + ['🌳', '🍂', '🥀'][lvl] + '</span>';
+  document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.t === UI.tab));
+  hydratePhotos();
+}
+
+// ===== 計時器 =====
+let restTimer = null;
+function beep() { try { const c = new (window.AudioContext || window.webkitAudioContext)(); const o = c.createOscillator(); o.connect(c.destination); o.frequency.value = 880; o.start(); setTimeout(() => { o.stop(); c.close(); }, 300); } catch (e) { } try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch (e) { } }
+
+// ===== 動作處理 =====
+const A = {
+  tab(t) { UI.tab = t; UI.sub = null; UI.gid = null; closeModal(); render(); window.scrollTo(0, 0); },
+  setDate(k) { UI.date = k; UI.sub = null; render(); },
+  close: closeModal,
+  back() { UI.sub = null; render(); },
+  openSession() { UI.sub = 'session'; render(); window.scrollTo(0, 0); },
+  item(id) { modal(itemHtml(id)); },
+  steps() {
+    const n = parseInt($('#steps').value, 10); if (isNaN(n) || n < 0) return toast('請輸入步數');
+    const k = UI.date, d = day(k); d.steps = n;
+    if (n >= 6000) award(k, 'st6', 5, 0, '6000 步');
+    if (n >= 8000) award(k, 'st8', 5, 0, '8000 步');
+    if (n >= 10000) award(k, 'st10', 5, 5, '10000 步!');
+    save(); render();
+  },
+  meal(m, v) {
+    const k = UI.date, d = day(k); d.diet[m] = v;
+    if (v === 'good') award(k, 'meal_' + m, 4, 0, '健康餐');
+    else if (v === 'ok') award(k, 'meal_' + m, 1, 0, '有記錄');
+    if (d.diet.lunch && d.diet.dinner) award(k, 'dietday', 0, 5, '飲食記錄完整');
+    save(); render();
+  },
+  flag(key, on, e, c, msg) { const k = UI.date, d = day(k); d[key] = on; if (on) award(k, key, e, c, msg); save(); render(); },
+  excuse() { const k = UI.date; if (excusesThisWeek() >= 2) return; day(k).excused = true; save(); render(); toast('已使用免死牌,好好休息'); },
+  setEx(id, f, v) { const d = day(UI.date); d.ex = d.ex || {}; d.ex[id] = d.ex[id] || {}; d.ex[id][f] = v === '' ? null : parseFloat(v); save(); },
+  togEx(id) {
+    const k = UI.date, d = day(k); d.ex = d.ex || {}; const e = d.ex[id] = d.ex[id] || {};
+    e.done = !e.done; S.logs[id] = (S.logs[id] || []).filter(l => l.date !== k);
+    if (e.done) S.logs[id].push({ date: k, w: e.w, r: e.r });
+    save(); render();
+  },
+  rest(sec) {
+    clearInterval(restTimer); let end = Date.now() + sec * 1000; const el = $('#rest'); el.classList.add('show');
+    const tick = () => { const left = Math.ceil((end - Date.now()) / 1000); if (left <= 0) { clearInterval(restTimer); el.innerHTML = '<span>休息結束,開始下一組 💪</span><button onclick="A.stopRest()">好</button>'; beep(); return; } el.innerHTML = '<span>休息中 ' + left + ' 秒</span><button onclick="A.stopRest()">略過</button>'; };
+    tick(); restTimer = setInterval(tick, 250);
+  },
+  stopRest() { clearInterval(restTimer); $('#rest').classList.remove('show'); },
+  finish() {
+    const k = UI.date, t = dayType(k), P = SESS[t], d = day(k);
+    const done = P.ex.filter(x => d.ex && d.ex[x.id] && d.ex[x.id].done).length;
+    if (done < Math.ceil(P.ex.length / 2)) return toast('至少完成一半的動作才能結算');
+    UI.fin = { rpe: 5, knee: 0, ankle: 0 };
+    modal('<h3>今天感覺如何?</h3><p class="muted">這些回報會用來調整下次的重量建議。</p><div class="seg" id="rpe">' + [[3, '輕鬆'], [5, '適中'], [7, '吃力'], [9, '很吃力']].map(x => '<span class="' + (x[0] === 5 ? 'on' : '') + '" onclick="A.rpe(' + x[0] + ',this)">' + x[1] + '</span>').join('') + '</div>' +
+      '<label>膝蓋痛感 <b id="kv">0</b> / 10</label><input type="range" min="0" max="10" value="0" oninput="A.pain(\'knee\',this.value)">' +
+      '<label>腳踝痛感 <b id="av">0</b> / 10</label><input type="range" min="0" max="10" value="0" oninput="A.pain(\'ankle\',this.value)">' +
+      '<button class="btn" onclick="A.submitFin()">結算獎勵</button>');
+  },
+  rpe(v, el) { UI.fin.rpe = v; document.querySelectorAll('#rpe span').forEach(s => s.classList.remove('on')); el.classList.add('on'); },
+  pain(w, v) { UI.fin[w] = +v; $(w === 'knee' ? '#kv' : '#av').textContent = v; },
+  submitFin() {
+    const k = UI.date, t = dayType(k), T = TYPES[t], d = day(k); d.fb = Object.assign({}, UI.fin); d.sess = true; d.workoutDone = true;
+    award(k, 'sess', T.e1, T.c1, T.n + '完成!'); award(k, 'fb', 5, 0, '回報完成');
+    save(); closeModal(); UI.sub = null; render();
+    const prevFb = Object.keys(S.days).filter(x => x < k && S.days[x].fb).sort().pop();
+    const pk = prevFb ? S.days[prevFb].fb.knee : 0;
+    if (d.fb.knee >= 4 && pk >= 4) setTimeout(() => modal('<h3>🦵 膝蓋連續兩次痛感偏高</h3><p>下次的重量建議會自動調低。如果痛感持續,建議找復健科或骨科檢查動作與肌力,不要硬撐。這個 App 不能取代專業評估。</p>'), 400);
+    else if (d.fb.knee >= 4 || d.fb.ankle >= 4) setTimeout(() => modal('<h3>注意一下</h3><p>今天膝蓋或腳踝痛感偏高,下次先維持重量、縮小動作幅度,並留意動作姿勢。</p>'), 400);
+  },
+  feed(kind, id, amt) {
+    const list = kind === 'egg' ? S.garden.eggs : S.garden.trees; const x = list.find(y => y.id === id); if (!x || x.wilted) return;
+    let a = amt < 0 ? Math.min(S.energy, x.need - x.inv) : Math.min(amt, S.energy, x.need - x.inv); if (a <= 0) return toast('能量不足');
+    x.inv += a; S.energy -= a;
+    if (x.inv >= x.need) A.finishItem(kind, x); else { save(); render(); }
+  },
+  finishItem(kind, x) {
+    const isEgg = kind === 'egg'; const pool = SPECIES.filter(s => s.t === (isEgg ? 'a' : 'p') && s.r === x.r);
+    const unowned = pool.filter(s => !S.col[s.id]); const src = unowned.length && Math.random() < 0.85 ? unowned : pool;
+    const sp = src[Math.floor(Math.random() * src.length)]; const dup = !!S.col[sp.id]; S.col[sp.id] = (S.col[sp.id] || 0) + 1;
+    const list = isEgg ? S.garden.eggs : S.garden.trees; list.splice(list.indexOf(x), 1);
+    let bonus = ''; if (dup) { const b = Math.round((isEgg ? EGG_COST : TREE_COST)[x.r] * 0.3); S.coins += b; bonus = '<p class="muted">已經有這個了,獲得 ' + b + ' 🪙 補償。</p>'; }
+    save(); render();
+    modal('<div class="reveal"><div class="em big2">' + sp.em + '</div><h3>' + (isEgg ? '孵化成功!' : '長成了!') + '</h3><b style="color:' + RAR_COLOR[sp.r] + '">' + RAR[sp.r] + '</b> · ' + sp.name + '<p>' + sp.d + '</p>' + (dup ? '' : '<p>🎉 新發現!已加入圖鑑</p>') + bonus + '</div>');
+  },
+  revive(kind, id) {
+    const list = kind === 'egg' ? S.garden.eggs : S.garden.trees; const x = list.find(y => y.id === id);
+    if (S.energy < 20) return toast('需要 20 ⚡ 才能救活'); S.energy -= 20; x.wilted = false; save(); render(); toast('救回來了!');
+  },
+  buy(kind, r) {
+    const G = S.garden, isEgg = kind === 'egg', list = isEgg ? G.eggs : G.trees, cap = isEgg ? G.slots.egg : G.slots.tree;
+    if (effectiveWeeks() < UNLOCK_WEEKS[r]) return toast('還沒解鎖');
+    if (list.length >= cap) return toast('格子滿了,先孵完或擴充格子');
+    const cost = (isEgg ? EGG_COST : TREE_COST)[r]; if (S.coins < cost) return toast('金幣不足');
+    S.coins -= cost; list.push({ id: S.nid++, r, inv: 0, need: (isEgg ? EGG_NEED : TREE_NEED)[r], wilted: false }); save(); render(); toast('購買成功');
+  },
+  slot(kind) { const n = S.garden.slots[kind], c = 150 * (n - 1); if (S.coins < c) return toast('金幣不足'); S.coins -= c; S.garden.slots[kind]++; save(); render(); },
+  colf(f) { UI.colf = f; render(); },
+  sp(id) { const s = SPECIES.find(x => x.id === id); modal('<div class="reveal"><div class="em big2">' + s.em + '</div><h3>' + s.name + '</h3><b style="color:' + RAR_COLOR[s.r] + '">' + RAR[s.r] + '</b><p>' + s.d + '</p><p class="muted">收集數量:' + S.col[id] + '</p></div>'); },
+  gtab(t) { UI.gearTab = t; UI.gid = null; render(); },
+  gid(id) { UI.gid = id; render(); window.scrollTo(0, 0); },
+  gq(v) { UI.gq = v; $('#glist').innerHTML = gearList(); },
+  gf(v) { UI.gf = v; render(); },
+  async addGear() {
+    const name = $('#gname').value.trim(); if (!name) return toast('請輸入器材名稱');
+    const g = { id: S.nid++, name, note: $('#gnote').value.trim(), link: $('#glink').value, photo: false };
+    const f = $('#gphoto').files[0];
+    if (f) { try { await idb.put(g.id, await resizeImg(f)); g.photo = true; } catch (e) { toast('照片儲存失敗'); } }
+    S.gear.push(g); save(); render(); toast('已加入我的健身房');
+  },
+  async delGear(id) { if (!confirm('確定刪除這個器材?')) return; S.gear = S.gear.filter(g => g.id !== id); try { await idb.del(id); } catch (e) { } save(); render(); },
+  me(t) { UI.me = t; render(); },
+  chest(mk) {
+    const n = weekSessions(mk); if (S.weekly['chest_' + mk]) return; S.weekly['chest_' + mk] = 1;
+    if (n >= 3) { S.coins += 50; S.energy += 20; toast('+50🪙 +20⚡ 週獎勵!'); } else if (n >= 2) { S.coins += 25; toast('+25🪙 週獎勵'); }
+    save(); render();
+  },
+  phaseGift(i) {
+    const p = PHASE_REWARDS[i]; if (S.weekly['ph' + i] || effectiveWeeks() < p[0]) return; S.weekly['ph' + i] = 1;
+    S.garden.eggs.push({ id: S.nid++, r: p[1], inv: 0, need: EGG_NEED[p[1]], wilted: false }); save(); render();
+    modal('<h3>🎁 階段獎勵</h3><p>獲得一顆免費的' + RAR[p[1]] + '蛋,已放進花園!</p>');
+  },
+  addBody() {
+    const w = parseFloat($('#bw').value); if (isNaN(w)) return toast('請輸入體重');
+    const g = id => { const v = parseFloat($(id).value); return isNaN(v) ? null : v; };
+    const t = todayK(); S.body = S.body.filter(b => b.date !== t); S.body.push({ date: t, w, fat: g('#bf'), musc: g('#bm'), waist: g('#bwa') }); S.body.sort((a, b) => a.date < b.date ? -1 : 1);
+    const mk = 'body_' + t.slice(0, 7); if (!S.weekly[mk]) { S.weekly[mk] = 1; S.energy += 30; S.coins += 100; toast('+30⚡ +100🪙 本月身體記錄!'); }
+    save(); render();
+  },
+  setGoal() { const w = parseFloat($('#gw').value), d = $('#gd').value; if (isNaN(w) || !d) return; S.goal = { w, date: d }; save(); toast('已更新目標'); },
+  async exp() {
+    const photos = {};
+    for (const g of S.gear) if (g.photo) { try { const b = await idb.get(g.id); if (b) photos[g.id] = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(b); }); } catch (e) { } }
+    S.lastBackup = Date.now(); save();
+    const blob = new Blob([JSON.stringify({ app: 'fitquest', state: S, photos })], { type: 'application/json' }); const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = 'fitquest-backup-' + todayK() + '.json'; document.body.appendChild(a); a.click(); a.remove(); toast('已匯出備份檔,請存到雲端或傳給自己');
+  },
+  imp(inp) {
+    const f = inp.files[0]; if (!f) return; const fr = new FileReader();
+    fr.onload = async () => {
+      try {
+        const o = JSON.parse(fr.result); if (o.app !== 'fitquest' || !o.state) throw 0;
+        if (!confirm('匯入會覆蓋目前這支手機上的資料,確定嗎?')) return;
+        S = Object.assign(defState(), o.state); save();
+        for (const id in (o.photos || {})) { const b = await (await fetch(o.photos[id])).blob(); await idb.put(+id, b); }
+        render(); toast('匯入完成');
+      } catch (e) { toast('檔案格式不正確'); }
+    };
+    fr.readAsText(f);
+  },
+  reset() { if (confirm('確定清除全部資料?這無法復原。') && confirm('再確認一次:全部記錄、花園與圖鑑都會消失。')) { localStorage.removeItem(KEY); S = defState(); save(); render(); toast('已重置'); } },
+  async persist() { try { const ok = navigator.storage && await navigator.storage.persist(); toast(ok ? '已要求保留資料' : '瀏覽器沒有同意,請定期備份'); } catch (e) { toast('此瀏覽器不支援'); } },
+  install() { if (A.dp) { A.dp.prompt(); A.dp = null; } }
+};
+
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); A.dp = e; const b = $('#inst'); if (b) b.style.display = 'block'; });
+document.addEventListener('DOMContentLoaded', () => {
+  $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
+  document.querySelectorAll('#nav button').forEach(b => b.addEventListener('click', () => A.tab(b.dataset.t)));
+  window.A = A; UI.date = todayK(); render();
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
+  // 跨日自動更新
+  setInterval(() => { if (UI.date < addDays(todayK(), -2)) { UI.date = todayK(); render(); } }, 60000);
+});
