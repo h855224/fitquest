@@ -1,6 +1,6 @@
 'use strict';
 const KEY = 'fitquest_v1';
-const VERSION = '1.4';
+const VERSION = '1.5';
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -19,13 +19,19 @@ function defState() {
   return {
     v: 1, start: todayK(), energy: 0, coins: 60, days: {}, logs: {}, col: {}, weekly: {}, gear: [],
     garden: { eggs: [{ id: 1, r: 0, inv: 0, need: EGG_NEED[0], wilted: false }], trees: [{ id: 2, r: 0, inv: 0, need: TREE_NEED[0], wilted: false }], slots: { egg: 2, tree: 2 } },
-    body: [{ date: '2026-11-23', w: 101.2, fat: 35.6, musc: 36.2, waist: 114.2 }],
+    body: [{ date: '2026-11-23', w: 101.2, fat: 35.6, fatkg: 36.0, musc: 36.2, waist: 114.2, whr: 0.99, vlevel: 15, varea: 166 }],
     goal: { w: 85, date: '2027-08-31' }, lastBackup: null, nid: 3, walks: [], stride: 72
   };
 }
 function load() {
-  try { const r = localStorage.getItem(KEY); if (r) return Object.assign(defState(), JSON.parse(r)); } catch (e) { }
+  try { const r = localStorage.getItem(KEY); if (r) return migrate(Object.assign(defState(), JSON.parse(r))); } catch (e) { }
   return defState();
+}
+// 舊版資料補上新欄位(第一筆體組成報告的脂肪重、腰臀比、內臟脂肪)
+function migrate(o) {
+  const b0 = o.body && o.body[0];
+  if (b0 && b0.date === '2026-11-23' && b0.fatkg == null) Object.assign(b0, { fatkg: 36.0, whr: 0.99, vlevel: 15, varea: 166 });
+  return o;
 }
 let S = load();
 function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('儲存失敗,請先備份資料'); } }
@@ -423,9 +429,18 @@ function vReview() {
   PHASE_REWARDS.forEach((p, i) => { const got = S.weekly['ph' + i]; h += '<div class="card row"><div><b>' + p[2] + '</b><div class="muted">累積 ' + p[0] + ' 週 → 免費' + RAR[p[1]] + '蛋</div></div>' + (got ? '<span>✅</span>' : ew >= p[0] ? '<button class="btn sm" onclick="A.phaseGift(' + i + ')">領取</button>' : '<span class="muted">' + ew + '/' + p[0] + '</span>') + '</div>'; });
   return h;
 }
+const BODY_M = [['w', '體重', 'kg', 1], ['fat', '體脂率', '%', 1], ['fatkg', '脂肪重', 'kg', 1], ['musc', '骨骼肌', 'kg', 1], ['waist', '腰圍', 'cm', 1], ['whr', '腰臀比', '', 2], ['vlevel', '內臟脂肪程度', '', 0], ['varea', '內臟脂肪面積', 'cm²', 0]];
 function vBody() {
-  const rows = S.body.slice().reverse().map(b => '<tr><td>' + b.date.slice(2) + '</td><td>' + b.w + '</td><td>' + (b.fat != null ? b.fat : '-') + '</td><td>' + (b.musc != null ? b.musc : '-') + '</td><td>' + (b.waist != null ? b.waist : '-') + '</td></tr>').join('');
-  return '<div class="card"><b>➕ 新增身體記錄</b><p class="muted">建議每月一次(同一台體脂機、同樣時間)。每月第一次記錄 +30⚡ +100🪙。</p><input id="bw" type="number" step="0.1" inputmode="decimal" placeholder="體重 kg"><input id="bf" type="number" step="0.1" inputmode="decimal" placeholder="體脂率 %(選填)"><input id="bm" type="number" step="0.1" inputmode="decimal" placeholder="骨骼肌 kg(選填)"><input id="bwa" type="number" step="0.1" inputmode="decimal" placeholder="腰圍 cm(選填)"><button class="btn" onclick="A.addBody()">儲存</button></div><div class="card"><table><tr><th>日期</th><th>體重</th><th>體脂%</th><th>肌肉</th><th>腰圍</th></tr>' + rows + '</table></div>';
+  const b = S.body, last = b[b.length - 1], first = b[0];
+  const f = (v, u) => v != null ? v + (u ? ' ' + u : '') : '-';
+  const dl = (k, d) => { if (b.length < 2 || last[k] == null || first[k] == null) return ''; const x = +(last[k] - first[k]).toFixed(d); return ' <small>(' + (x > 0 ? '+' : '') + x + ')</small>'; };
+  const rows = b.slice().reverse().map(x => '<tr><td>' + x.date.slice(2) + '</td>' + BODY_M.map(m => '<td>' + (x[m[0]] != null ? x[m[0]] : '-') + '</td>').join('') + '</tr>').join('');
+  const inp = (id, ph, step) => '<input id="' + id + '" type="number" step="' + step + '" inputmode="decimal" placeholder="' + ph + '">';
+  return '<div class="card"><b>最新數值 ' + last.date + '</b>' + BODY_M.map(m => '<div class="rt"><span>' + m[1] + '</span><span>' + f(last[m[0]], m[2]) + dl(m[0], m[3]) + '</span></div>').join('') + '<div class="muted">括號是和第一筆記錄相比的變化</div></div>' +
+    '<div class="card"><b>➕ 新增身體記錄</b><p class="muted">建議每月一次,用同一台體脂機、同樣的時間。每月第一次記錄 +30⚡ +100🪙。同一天再儲存,有填的欄位會更新,沒填的保留原本的值。</p>' +
+    inp('bw', '體重 kg', '0.1') + inp('bf', '體脂率 %(選填)', '0.1') + inp('bfk', '脂肪重 kg(選填)', '0.1') + inp('bm', '骨骼肌 kg(選填)', '0.1') + inp('bwa', '腰圍 cm(選填)', '0.1') + inp('bwhr', '腰臀比(選填,例如 0.95)', '0.01') + inp('bvl', '內臟脂肪程度(選填)', '1') + inp('bva', '內臟脂肪面積 cm²(選填)', '1') +
+    '<button class="btn" onclick="A.addBody()">儲存</button></div>' +
+    '<div class="card" style="overflow-x:auto"><table class="wide"><tr><th>日期</th><th>體重</th><th>體脂%</th><th>脂肪</th><th>肌肉</th><th>腰圍</th><th>腰臀比</th><th>內臟級</th><th>內臟面積</th></tr>' + rows + '</table></div>';
 }
 function vSet() {
   return '<div class="card"><b>💾 備份與換手機</b><p class="muted">資料存在這支手機的瀏覽器裡。換手機前先匯出備份檔,在新手機打開同一個網址後匯入即可。上次備份:' + (S.lastBackup ? new Date(S.lastBackup).toLocaleDateString() : '還沒有') + '</p><button class="btn" onclick="A.exp()">匯出備份檔</button><input type="file" id="imp" accept=".json,application/json" onchange="A.imp(this)"></div>' +
@@ -591,7 +606,9 @@ const A = {
   addBody() {
     const w = parseFloat($('#bw').value); if (isNaN(w)) return toast('請輸入體重');
     const g = id => { const v = parseFloat($(id).value); return isNaN(v) ? null : v; };
-    const t = todayK(); S.body = S.body.filter(b => b.date !== t); S.body.push({ date: t, w, fat: g('#bf'), musc: g('#bm'), waist: g('#bwa') }); S.body.sort((a, b) => a.date < b.date ? -1 : 1);
+    const t = todayK(), prev = S.body.find(b => b.date === t) || {}, nv = { w, fat: g('#bf'), fatkg: g('#bfk'), musc: g('#bm'), waist: g('#bwa'), whr: g('#bwhr'), vlevel: g('#bvl'), varea: g('#bva') };
+    const rec = { date: t }; Object.keys(nv).forEach(k => { rec[k] = nv[k] != null ? nv[k] : (prev[k] != null ? prev[k] : null); });
+    S.body = S.body.filter(b => b.date !== t); S.body.push(rec); S.body.sort((a, b) => a.date < b.date ? -1 : 1);
     const mk = 'body_' + t.slice(0, 7); if (!S.weekly[mk]) { S.weekly[mk] = 1; S.energy += 30; S.coins += 100; toast('+30⚡ +100🪙 本月身體記錄!'); }
     save(); render();
   },
@@ -609,7 +626,7 @@ const A = {
       try {
         const o = JSON.parse(fr.result); if (o.app !== 'fitquest' || !o.state) throw 0;
         if (!confirm('匯入會覆蓋目前這支手機上的資料,確定嗎?')) return;
-        S = Object.assign(defState(), o.state); save();
+        S = migrate(Object.assign(defState(), o.state)); save();
         for (const id in (o.photos || {})) { const b = await (await fetch(o.photos[id])).blob(); await idb.put(+id, b); }
         render(); toast('匯入完成');
       } catch (e) { toast('檔案格式不正確'); }

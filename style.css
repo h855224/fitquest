@@ -76,3 +76,4 @@ ol,ul{padding-left:20px;margin:6px 0}
 .rt{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid #eef3ef;font-size:14px}
 .chips.tabs{flex-wrap:nowrap;overflow-x:auto;gap:6px}
 .chips.tabs .chip{padding:6px 11px;white-space:nowrap;flex:0 0 auto}
+table.wide{font-size:12px;min-width:520px}
