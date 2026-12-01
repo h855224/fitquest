@@ -1,6 +1,6 @@
 'use strict';
 const KEY = 'fitquest_v1';
-const VERSION = '1.6';
+const VERSION = '1.6.1';
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -152,11 +152,27 @@ function xdrinkHtml(d) {
   return '<div class="muted" style="margin-top:8px">其他飲料' + ((d.xcc || d.xkcal) ? '(已記 ' + (d.xcc || 0) + ' cc / ' + (d.xkcal || 0) + ' kcal,<span class="tag" onclick="A.xclear()">清除</span>)' : '') + '</div><div class="inrow"><input id="xcc" type="number" inputmode="numeric" placeholder="容量 cc"><input id="xkc" type="number" inputmode="numeric" placeholder="熱量 kcal(選填)"><button class="btn sm" onclick="A.xdrink()">加入</button></div>';
 }
 function drinkHtml(d, k, t) {
-  const tg = hydTarget(d, t), T = drinkTotals(d);
+  const tg = hydTarget(d, t), T = drinkTotals(d), L = drinkLists(d), vis = L.vis, rest = L.rest;
+  const row = x => '<div class="dk"><span>' + x.e + ' ' + x.n + ' <small>' + x.cc + 'cc</small></span><span class="stp"><button onclick="A.drink(\'' + x.id + '\',-1)">−</button><b>' + ((d.drinks && d.drinks[x.id]) || 0) + '</b><button onclick="A.drink(\'' + x.id + '\',1)">+</button></span></div>';
   return '<h4>🥤 飲料(今日水分目標約 ' + tg + ' cc)</h4>' + bar(T.f / tg * 100) +
     '<div class="muted">水分約 ' + T.f + ' / ' + tg + ' cc · 咖啡因約 ' + T.caf + ' mg(建議 400 以內) · 含糖飲 ' + T.sug + ' 杯 · 飲料熱量約 ' + T.kcal + ' kcal</div>' +
-    '<div class="drinks">' + DRINKS.map(x => '<div class="dk"><span>' + x.e + ' ' + x.n + ' <small>' + x.cc + 'cc</small></span><span class="stp"><button onclick="A.drink(\'' + x.id + '\',-1)">−</button><b>' + ((d.drinks && d.drinks[x.id]) || 0) + '</b><button onclick="A.drink(\'' + x.id + '\',1)">+</button></span></div>').join('') + '</div>' +
-    xdrinkHtml(d) + '<div class="muted">目標 = 體重 × 25 cc,運動或游泳日再加 500 cc;咖啡和含糖飲按 0.8 左右折算。數值是估算,不是醫療建議。</div>';
+    '<div class="drinks">' + vis.map(row).join('') + '</div>' +
+    '<div class="chips"><span class="chip" onclick="A.dmore()">' + (UI.dmore ? '收起 ▲' : '更多飲料(' + rest.length + ' 種)▼') + '</span></div>' +
+    (UI.dmore ? '<div class="drinks">' + rest.map(row).join('') + '</div>' + xdrinkHtml(d) : '') +
+    '<div class="muted">目標 = 體重 × 25 cc,運動或游泳日再加 500 cc;咖啡和含糖飲按 0.8 左右折算。數值是估算,不是醫療建議。</div>';
+}
+// 常用飲料:固定 水、黑咖啡、無糖豆漿,再加上最常喝的 2 種(沒記錄時預設無糖茶、無糖拿鐵);今天有記的也一併顯示
+const PIN_DRINKS = ['water', 'coffee0', 'soy'];
+function dcounts() {
+  if (!S.dcount) { S.dcount = {}; for (const k in S.days) { const dr = S.days[k].drinks; if (dr) for (const id in dr) S.dcount[id] = (S.dcount[id] || 0) + dr[id]; } }
+  return S.dcount;
+}
+function drinkLists(d) {
+  const c = dcounts(), ids = DRINKS.map(x => x.id).filter(id => !PIN_DRINKS.includes(id));
+  const top = ids.filter(id => (c[id] || 0) > 0).sort((a, b) => c[b] - c[a]).slice(0, 2);
+  ['tea0', 'latte'].forEach(id => { if (top.length < 2 && !top.includes(id)) top.push(id); });
+  const show = id => PIN_DRINKS.includes(id) || top.includes(id) || ((d.drinks && d.drinks[id]) || 0) > 0;
+  return { vis: DRINKS.filter(x => show(x.id)), rest: DRINKS.filter(x => !show(x.id)) };
 }
 // ===== 環島 =====
 function totalSteps() { let n = 0; for (const k in S.days) n += S.days[k].steps || 0; return n; }
@@ -553,10 +569,12 @@ const A = {
     save(); render();
   },
   drink(id, n) {
-    const k = UI.date, d = day(k); d.drinks = d.drinks || {}; d.drinks[id] = Math.max(0, (d.drinks[id] || 0) + n);
+    const k = UI.date, d = day(k); d.drinks = d.drinks || {}; const old = d.drinks[id] || 0; d.drinks[id] = Math.max(0, old + n);
+    const c = dcounts(); c[id] = Math.max(0, (c[id] || 0) + (d.drinks[id] - old));
     if (drinkTotals(d).f >= hydTarget(d, dayType(k))) award(k, 'water', 3, 0, '喝水達標');
     save(); render();
   },
+  dmore() { UI.dmore = !UI.dmore; render(); },
   xdrink() {
     const cc = parseInt($('#xcc').value, 10), kc = parseInt($('#xkc').value, 10) || 0; if (isNaN(cc) || cc <= 0) return toast('請輸入容量 cc');
     const k = UI.date, d = day(k); d.xcc = (d.xcc || 0) + cc; d.xkcal = (d.xkcal || 0) + kc;
