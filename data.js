@@ -263,6 +263,12 @@ const DRINKS = [
   { id: 'latte', n: '拿鐵(無糖)', e: '🥛', cc: 350, f: 0.85, caf: 90, sug: 0, kcal: 150 },
   { id: 'soy', n: '無糖豆漿', e: '🫘', cc: 300, f: 0.9, caf: 0, sug: 0, kcal: 100 },
   { id: 'sweettea', n: '手搖飲(含糖)', e: '🧋', cc: 500, f: 0.8, caf: 50, sug: 1, kcal: 300 },
+  { id: 'milklow', n: '低脂鮮奶', e: '🥛', cc: 240, f: 0.9, caf: 0, sug: 0, kcal: 100 },
+  { id: 'milkfull', n: '全脂鮮奶', e: '🥛', cc: 240, f: 0.9, caf: 0, sug: 0, kcal: 150 },
+  { id: 'yogdrink', n: '優酪乳(一般,含糖)', e: '🧴', cc: 250, f: 0.85, caf: 0, sug: 1, kcal: 170 },
+  { id: 'yog0', n: '無糖優酪乳/優格飲', e: '🧴', cc: 250, f: 0.85, caf: 0, sug: 0, kcal: 120 },
+  { id: 'juice', n: '果汁', e: '🧃', cc: 300, f: 0.8, caf: 0, sug: 1, kcal: 140 },
+  { id: 'beer', n: '啤酒/酒類', e: '🍺', cc: 330, f: 0, caf: 0, sug: 0, kcal: 140 },
   { id: 'sport', n: '運動飲料/汽水', e: '🥤', cc: 500, f: 0.8, caf: 0, sug: 1, kcal: 130 }
 ];
 

@@ -1,6 +1,6 @@
 'use strict';
 const KEY = 'fitquest_v1';
-const VERSION = '1.5';
+const VERSION = '1.6';
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -130,7 +130,7 @@ function itemHtml(id) {
   return '<h3>' + esc(it.name) + ' <small>' + esc(it.en) + '</small></h3><p class="muted">' + esc(it.kind) + ' · ' + esc(it.muscle) + (it.alias ? ' · 也叫:' + esc(it.alias) : '') + '</p>' + animSvg(it.anim) +
     '<h4>怎麼做</h4><ol>' + it.steps.map(s => '<li>' + esc(s) + '</li>').join('') + '</ol>' +
     '<h4>常見錯誤</h4><ul>' + it.mistakes.map(s => '<li>' + esc(s) + '</li>').join('') + '</ul>' +
-    '<p class="tipbox">💡 ' + esc(it.tip) + '</p>' + (it.knee ? '<p class="warnbox">🦵 膝蓋會痛時請減輕重量、縮小動作幅度,連續痛感偏高就先停止這個動作。</p>' : '');
+    itemHist(id) + '<p class="tipbox">💡 ' + esc(it.tip) + '</p>' + (it.knee ? '<p class="warnbox">🦵 膝蓋會痛時請減輕重量、縮小動作幅度,連續痛感偏高就先停止這個動作。</p>' : '');
 }
 
 // ===== 今日頁 =====
@@ -145,14 +145,18 @@ function hydTarget(d, t) { const w = latestBody().w; return Math.round(w * 25 / 
 function drinkTotals(d) {
   let cc = 0, f = 0, caf = 0, sug = 0, kcal = 0;
   DRINKS.forEach(x => { const n = (d.drinks && d.drinks[x.id]) || 0; cc += n * x.cc; f += n * x.cc * x.f; caf += n * x.caf; sug += x.sug ? n : 0; kcal += n * x.kcal; });
+  cc += d.xcc || 0; f += (d.xcc || 0) * 0.9; kcal += d.xkcal || 0;
   return { cc, f: Math.round(f), caf, sug, kcal };
+}
+function xdrinkHtml(d) {
+  return '<div class="muted" style="margin-top:8px">其他飲料' + ((d.xcc || d.xkcal) ? '(已記 ' + (d.xcc || 0) + ' cc / ' + (d.xkcal || 0) + ' kcal,<span class="tag" onclick="A.xclear()">清除</span>)' : '') + '</div><div class="inrow"><input id="xcc" type="number" inputmode="numeric" placeholder="容量 cc"><input id="xkc" type="number" inputmode="numeric" placeholder="熱量 kcal(選填)"><button class="btn sm" onclick="A.xdrink()">加入</button></div>';
 }
 function drinkHtml(d, k, t) {
   const tg = hydTarget(d, t), T = drinkTotals(d);
   return '<h4>🥤 飲料(今日水分目標約 ' + tg + ' cc)</h4>' + bar(T.f / tg * 100) +
     '<div class="muted">水分約 ' + T.f + ' / ' + tg + ' cc · 咖啡因約 ' + T.caf + ' mg(建議 400 以內) · 含糖飲 ' + T.sug + ' 杯 · 飲料熱量約 ' + T.kcal + ' kcal</div>' +
     '<div class="drinks">' + DRINKS.map(x => '<div class="dk"><span>' + x.e + ' ' + x.n + ' <small>' + x.cc + 'cc</small></span><span class="stp"><button onclick="A.drink(\'' + x.id + '\',-1)">−</button><b>' + ((d.drinks && d.drinks[x.id]) || 0) + '</b><button onclick="A.drink(\'' + x.id + '\',1)">+</button></span></div>').join('') + '</div>' +
-    '<div class="muted">目標 = 體重 × 25 cc,運動或游泳日再加 500 cc;咖啡和含糖飲按 0.8 左右折算。數值是估算,不是醫療建議。</div>';
+    xdrinkHtml(d) + '<div class="muted">目標 = 體重 × 25 cc,運動或游泳日再加 500 cc;咖啡和含糖飲按 0.8 左右折算。數值是估算,不是醫療建議。</div>';
 }
 // ===== 環島 =====
 function totalSteps() { let n = 0; for (const k in S.days) n += S.days[k].steps || 0; return n; }
@@ -208,13 +212,52 @@ function vTrip() {
     walks.slice(-5).reverse().map(w => '<div class="rt"><span>' + w.date.slice(5) + ' · ' + w.km + ' km' + (w.min ? ' · ' + w.min + ' 分' : '') + '</span><span class="tag" onclick="A.delWalk(' + w.id + ')">刪除</span></div>').join('') + '</div>';
   return h;
 }
+// ===== 連續天數 =====
+function streak() {
+  let n = 0, k = todayK(); const dt = S.days[k]; if (!(dt && dt.e > 0)) k = addDays(k, -1);
+  for (let i = 0; i < 500; i++) {
+    if (k < S.start) break; const d = S.days[k], w = pd(k).getDay();
+    if (d && d.e > 0) n++; else if (d && d.excused) { } else if (w === 0 || w === 6) { } else break;
+    k = addDays(k, -1);
+  }
+  return n;
+}
+function itemHist(id) {
+  const L = (S.logs[id] || []).slice(-5).reverse(); if (!L.length) return '';
+  return '<h4>我的最近記錄</h4><ul>' + L.map(l => '<li>' + l.date.slice(5) + ':' + (l.w != null ? l.w + ' kg × ' : '') + (l.r != null ? l.r : '-') + '</li>').join('') + '</ul>';
+}
+// ===== 成就 =====
+function achStats() {
+  let sess = 0, swimN = 0, swimM = 0, good = 0, st10 = 0;
+  for (const k in S.days) { const d = S.days[k]; if (d.workoutDone) sess++; if (d.swim) { swimN++; swimM += d.swimM || 0; } ['lunch', 'dinner', 'snack'].forEach(m => { if (d.diet && d.diet[m] === 'good') good++; }); if ((d.steps || 0) >= 10000) st10++; }
+  const lb = latestBody(), first = S.body[0];
+  return { sess, swimN, swimM, good, st10, ew: effectiveWeeks(), col: Object.keys(S.col).length, km: routeKm(), longest: (S.walks || []).reduce((m, w) => Math.max(m, w.km), 0), loss: first.w - lb.w, goalHit: lb.w <= S.goal.w };
+}
+const ACH = [
+  ['first', '🏁', '第一次訓練', '完成第一次重訓', s => s.sess >= 1, 30], ['s10', '💪', '訓練 10 次', '累計完成 10 次訓練', s => s.sess >= 10, 80], ['s25', '💪', '訓練 25 次', '累計完成 25 次訓練', s => s.sess >= 25, 150], ['s50', '🏋️', '訓練 50 次', '累計完成 50 次訓練', s => s.sess >= 50, 300],
+  ['w1', '📅', '穩定一週', '一週訓練 2 次以上', s => s.ew >= 1, 50], ['w4', '🗓', '穩定四週', '累積 4 個穩定週', s => s.ew >= 4, 150], ['w12', '🗓', '穩定十二週', '累積 12 個穩定週', s => s.ew >= 12, 400],
+  ['st1', '👟', '一萬步', '單日走滿 10000 步', s => s.st10 >= 1, 30], ['st10', '👟', '十天破萬步', '累計 10 天走滿 10000 步', s => s.st10 >= 10, 100],
+  ['sw1', '🏊', '第一次游泳', '完成一次游泳記錄', s => s.swimN >= 1, 30], ['sw5k', '🏊', '游泳 5 公里', '游泳累計 5000 公尺', s => s.swimM >= 5000, 150],
+  ['h1', '🥚', '第一次孵化', '孵出第一個生物', s => s.col >= 1, 30], ['c10', '📖', '圖鑑 10 種', '收集 10 種動植物', s => s.col >= 10, 100], ['c25', '📖', '圖鑑 25 種', '收集 25 種動植物', s => s.col >= 25, 300], ['call', '🏆', '圖鑑全收集', '收集所有動植物', s => s.col >= SPECIES.length, 800],
+  ['k100', '🗺', '環島 100 公里', '虛擬環島累積 100 公里', s => s.km >= 100, 60], ['k500', '🗺', '環島 500 公里', '虛擬環島累積 500 公里', s => s.km >= 500, 200], ['kall', '🗺', '環島完成', '走完虛擬環島', s => s.km >= ROUTE_TOTAL, 500], ['wk20', '🥾', '單次 20 公里', '單次長距離步行 20 公里', s => s.longest >= 20, 100],
+  ['l2', '⚖️', '減 2 公斤', '體重比第一筆少 2 公斤', s => s.loss >= 2, 80], ['l5', '⚖️', '減 5 公斤', '體重比第一筆少 5 公斤', s => s.loss >= 5, 200], ['l10', '⚖️', '減 10 公斤', '體重比第一筆少 10 公斤', s => s.loss >= 10, 400], ['goal', '🎯', '達成目標體重', '體重達到長期目標', s => s.goalHit, 800],
+  ['g20', '🥗', '20 餐健康餐', '累計 20 餐標記為健康', s => s.good >= 20, 80], ['g100', '🥗', '100 餐健康餐', '累計 100 餐標記為健康', s => s.good >= 100, 300]
+].map(a => ({ id: a[0], e: a[1], n: a[2], d: a[3], ok: a[4], c: a[5] }));
+function checkAch() {
+  const s = achStats(), got = []; ACH.forEach(a => { if (!S.weekly['ach_' + a.id] && a.ok(s)) { S.weekly['ach_' + a.id] = 1; S.coins += a.c; got.push(a); } });
+  if (got.length) { save(); toast('🏆 解鎖成就:' + got.map(a => a.n).join('、') + ' +' + got.reduce((n, a) => n + a.c, 0) + '🪙'); }
+}
+function vAch() {
+  const done = ACH.filter(a => S.weekly['ach_' + a.id]).length;
+  return '<p class="muted">已解鎖 ' + done + ' / ' + ACH.length + '。成就達成時自動領取金幣。</p>' + ACH.map(a => { const ok = S.weekly['ach_' + a.id]; return '<div class="card row ' + (ok ? 'done' : '') + '"><div><b>' + (ok ? a.e : '🔒') + ' ' + a.n + '</b><div class="muted">' + a.d + '</div></div><span class="rw">' + (ok ? '✅' : '+' + a.c + '🪙') + '</span></div>'; }).join('');
+}
 // ===== 歷史記錄(3 天以前只能查看、刪除) =====
 function compactOld() {
   const lim = addDays(todayK(), -3); let ch = false;
   for (const k in S.days) {
     if (k >= lim) continue; const d = S.days[k];
     if (d.ex) { d.exn = Object.keys(d.ex).filter(i => d.ex[i] && d.ex[i].done).length; delete d.ex; ch = true; }
-    if (d.drinks) { d.dr = drinkTotals(d); delete d.drinks; ch = true; }
+    if (d.drinks || d.xcc || d.xkcal) { d.dr = drinkTotals(d); delete d.drinks; delete d.xcc; delete d.xkcal; ch = true; }
   }
   if (ch) save();
 }
@@ -259,7 +302,7 @@ function vToday() {
   if (lvl === 2) h += '<div class="warnbox">🥀 已經 ' + m + ' 個平日沒有運動,花園裡的蛋冷掉了、樹枯萎了。到「花園」用能量就能救回來,圖鑑裡的收藏不會消失。</div>';
   else if (lvl === 1) h += '<div class="warnbox">🍂 已經 ' + m + ' 個平日沒打卡,樹葉開始變黃。今天完成任何一項就會恢復。</div>';
   if (!S.lastBackup || (Date.now() - S.lastBackup) > 14 * 864e5) h += '<div class="tipbox">💾 已超過 14 天沒有備份了。到「我的 → 設定」匯出備份,換手機或清除資料時才不會遺失。</div>';
-  h += '<div class="hero"><div class="big">' + T.e + ' ' + (k === todayK() ? '今天' : k) + ' · ' + T.n + '</div><div class="muted">' + T.d + '</div><div class="muted">目前階段:' + PHASE_NAME[phase()] + '</div></div>';
+  h += '<div class="hero"><div class="big">' + T.e + ' ' + (k === todayK() ? '今天' : k) + ' · ' + T.n + '</div><div class="muted">' + T.d + '</div><div class="muted">目前階段:' + PHASE_NAME[phase()] + (streak() ? ' · 🔥 連續 ' + streak() + ' 天' : '') + '</div></div>';
   h += weekStrip(k) + tripLine() + nextPreview(k, t);
   if (d.excused) h += '<div class="tipbox">🛌 這天已使用免死牌,不會被計入中斷。</div>';
   if (!d.sess) h += '<div class="card"><div class="muted">想換課表(補練、提前練、今天想測試)?</div><div class="chips">' + [['auto', '依星期'], ['A', '下肢日'], ['B', '上肢日'], ['C', '輕量全身']].map(c => '<span class="chip ' + ((d.ov || 'auto') === c[0] ? 'on' : '') + '" onclick="A.ov(\'' + c[0] + '\')">' + c[1] + '</span>').join('') + '</div></div>';
@@ -459,14 +502,14 @@ function vPlan() {
   return h;
 }
 function vMe() {
-  const tabs = [['goal', '目標'], ['plan', '課表'], ['trip', '環島'], ['review', '回顧'], ['hist', '歷史'], ['body', '身體'], ['set', '設定']];
-  const body = UI.me === 'goal' ? vGoal() : UI.me === 'plan' ? vPlan() : UI.me === 'trip' ? vTrip() : UI.me === 'hist' ? vHist() : UI.me === 'review' ? vReview() : UI.me === 'body' ? vBody() : vSet();
+  const tabs = [['goal', '目標'], ['plan', '課表'], ['trip', '環島'], ['review', '回顧'], ['ach', '成就'], ['hist', '歷史'], ['body', '身體'], ['set', '設定']];
+  const body = UI.me === 'goal' ? vGoal() : UI.me === 'plan' ? vPlan() : UI.me === 'trip' ? vTrip() : UI.me === 'hist' ? vHist() : UI.me === 'ach' ? vAch() : UI.me === 'review' ? vReview() : UI.me === 'body' ? vBody() : vSet();
   return '<div class="chips tabs">' + tabs.map(t => '<span class="chip ' + (UI.me === t[0] ? 'on' : '') + '" onclick="A.me(\'' + t[0] + '\')">' + t[1] + '</span>').join('') + '</div>' + body;
 }
 
 // ===== 渲染 =====
 function render() {
-  updateWilt();
+  updateWilt(); checkAch();
   if (UI.sub === 'session' && !TYPES[dayType(UI.date)].sess) UI.sub = null;
   const v = $('#view'); let h = '';
   if (UI.tab === 'today') h = UI.sub === 'session' ? vSession() : vToday();
@@ -514,6 +557,13 @@ const A = {
     if (drinkTotals(d).f >= hydTarget(d, dayType(k))) award(k, 'water', 3, 0, '喝水達標');
     save(); render();
   },
+  xdrink() {
+    const cc = parseInt($('#xcc').value, 10), kc = parseInt($('#xkc').value, 10) || 0; if (isNaN(cc) || cc <= 0) return toast('請輸入容量 cc');
+    const k = UI.date, d = day(k); d.xcc = (d.xcc || 0) + cc; d.xkcal = (d.xkcal || 0) + kc;
+    if (drinkTotals(d).f >= hydTarget(d, dayType(k))) award(k, 'water', 3, 0, '喝水達標');
+    save(); render();
+  },
+  xclear() { const d = day(UI.date); delete d.xcc; delete d.xkcal; save(); render(); },
   ov(t) { const d = day(UI.date); if (d.sess) return; if (t === 'auto') delete d.ov; else d.ov = t; save(); render(); },
   flag(key, on, e, c, msg) { const k = UI.date, d = day(k); d[key] = on; if (on) award(k, key, e, c, msg); save(); render(); },
   excuse() { const k = UI.date; if (excusesThisWeek() >= 2) return; day(k).excused = true; save(); render(); toast('已使用免死牌,好好休息'); },
