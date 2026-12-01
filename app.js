@@ -11,7 +11,7 @@ const pd = k => { const [y, m, d] = k.split('-').map(Number); return new Date(y,
 const addDays = (k, n) => { const d = pd(k); d.setDate(d.getDate() + n); return dk(d); };
 const monday = k => { const d = pd(k); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return dk(d); };
 const WD = ['日', '一', '二', '三', '四', '五', '六'];
-const dayType = k => ({ 1: 'A', 2: 'R', 3: 'B', 4: 'C', 5: 'R', 6: 'W', 0: 'W' })[pd(k).getDay()];
+const dayType = k => { const o = S && S.days && S.days[k] && S.days[k].ov; return o || ({ 1: 'A', 2: 'R', 3: 'B', 4: 'C', 5: 'R', 6: 'W', 0: 'W' })[pd(k).getDay()]; };
 
 // ===== 狀態 =====
 function defState() {
@@ -134,6 +134,23 @@ function dateChips() {
 function task(icon, title, sub, reward, done, body) {
   return '<div class="card task ' + (done ? 'done' : '') + '"><div class="row"><div><b>' + icon + ' ' + title + '</b><div class="muted">' + sub + '</div></div><div class="rw">' + (done ? '✅' : reward) + '</div></div>' + (body || '') + '</div>';
 }
+function hydTarget(d, t) { const w = latestBody().w; return Math.round(w * 25 / 100) * 100 + (((TYPES[t] && TYPES[t].sess) || d.swim) ? 500 : 0); }
+function drinkTotals(d) {
+  let cc = 0, f = 0, caf = 0, sug = 0, kcal = 0;
+  DRINKS.forEach(x => { const n = (d.drinks && d.drinks[x.id]) || 0; cc += n * x.cc; f += n * x.cc * x.f; caf += n * x.caf; sug += x.sug ? n : 0; kcal += n * x.kcal; });
+  return { cc, f: Math.round(f), caf, sug, kcal };
+}
+function drinkHtml(d, k, t) {
+  const tg = hydTarget(d, t), T = drinkTotals(d);
+  return '<h4>🥤 飲料(今日水分目標約 ' + tg + ' cc)</h4>' + bar(T.f / tg * 100) +
+    '<div class="muted">水分約 ' + T.f + ' / ' + tg + ' cc · 咖啡因約 ' + T.caf + ' mg(建議 400 以內) · 含糖飲 ' + T.sug + ' 杯 · 飲料熱量約 ' + T.kcal + ' kcal</div>' +
+    '<div class="drinks">' + DRINKS.map(x => '<div class="dk"><span>' + x.e + ' ' + x.n + ' <small>' + x.cc + 'cc</small></span><span class="stp"><button onclick="A.drink(\'' + x.id + '\',-1)">−</button><b>' + ((d.drinks && d.drinks[x.id]) || 0) + '</b><button onclick="A.drink(\'' + x.id + '\',1)">+</button></span></div>').join('') + '</div>' +
+    '<div class="muted">目標 = 體重 × 25 cc,運動或游泳日再加 500 cc;咖啡和含糖飲按 0.8 左右折算。數值是估算,不是醫療建議。</div>';
+}
+function metaHtml(x) {
+  const m = EXMETA[dayType(UI.date) + ':' + x.id]; if (!m) return '';
+  return '<div class="muted">🎯 ' + m.m + '</div><div class="muted">⚖️ 起始參考:' + m.w + '</div>';
+}
 function vToday() {
   const k = UI.date, d = day(k), t = dayType(k), T = TYPES[t];
   let h = dateChips();
@@ -143,6 +160,7 @@ function vToday() {
   if (!S.lastBackup || (Date.now() - S.lastBackup) > 14 * 864e5) h += '<div class="tipbox">💾 已超過 14 天沒有備份了。到「我的 → 設定」匯出備份,換手機或清除資料時才不會遺失。</div>';
   h += '<div class="hero"><div class="big">' + T.e + ' ' + (k === todayK() ? '今天' : k) + ' · ' + T.n + '</div><div class="muted">' + T.d + '</div><div class="muted">目前階段:' + PHASE_NAME[phase()] + '</div></div>';
   if (d.excused) h += '<div class="tipbox">🛌 這天已使用免死牌,不會被計入中斷。</div>';
+  if (!d.sess) h += '<div class="card"><div class="muted">想換課表(補練、提前練、今天想測試)?</div><div class="chips">' + [['auto', '依星期'], ['A', '下肢日'], ['B', '上肢日'], ['C', '輕量全身']].map(c => '<span class="chip ' + ((d.ov || 'auto') === c[0] ? 'on' : '') + '" onclick="A.ov(\'' + c[0] + '\')">' + c[1] + '</span>').join('') + '</div></div>';
 
   if (T.sess) {
     const P = SESS[t]; const done = d.sess;
@@ -160,7 +178,7 @@ function vToday() {
   const opts = [['good', '😀 健康'], ['ok', '😐 普通'], ['bad', '😬 重口味'], ['none', '— 沒吃']];
   let dh = meals.map(mm => '<div class="meal"><span>' + mm[1] + '</span><div class="seg">' + opts.map(o => '<span class="' + (d.diet[mm[0]] === o[0] ? 'on' : '') + '" onclick="A.meal(\'' + mm[0] + '\',\'' + o[0] + '\')">' + o[1] + '</span>').join('') + '</div></div>').join('');
   dh += '<div class="inrow"><label class="ck"><input type="checkbox" ' + (d.protein ? 'checked' : '') + ' onchange="A.flag(\'protein\',this.checked,3,0,\'蛋白質\')"> 蛋白質有吃夠(每餐一個手掌)</label></div>' +
-    '<div class="inrow"><label class="ck"><input type="checkbox" ' + (d.water ? 'checked' : '') + ' onchange="A.flag(\'water\',this.checked,2,0,\'喝水\')"> 水喝足(約 2000 cc)</label></div>';
+    drinkHtml(d, k, t);
   if (t !== 'R' && t !== 'W' || true) dh += '<div class="muted">🌙 想吃消夜的話:' + SNACKS.slice(0, 3).join('、') + ' 等,份量小一點就好。</div>';
   const dietDone = d.diet.lunch && d.diet.dinner;
   h += task('🍱', '飲食打卡', '健康餐 +4⚡、普通 +1⚡;午晚餐都記錄 +5🪙', '', dietDone && d.claimed.dietday, dh);
@@ -196,7 +214,7 @@ function exRow(x, ph) {
   if (x.cardio) return '<div class="card ex ' + (e.done ? 'done' : '') + '"><div class="row"><div onclick="A.item(\'' + x.id + '\')"><b>' + it.name + '</b> <span class="tag">ⓘ</span></div><b>' + x.min + ' 分鐘輕鬆走</b></div><button class="btn sm" onclick="A.togEx(\'' + x.id + '\')">' + (e.done ? '已完成 ✔' : '完成') + '</button></div>';
   const timed = x.unit === '秒';
   return '<div class="card ex ' + (e.done ? 'done' : '') + '"><div class="row"><div onclick="A.item(\'' + x.id + '\')"><b>' + it.name + '</b> <span class="tag">ⓘ 教學</span></div><b>' + x.sets[ph] + ' 組 × ' + x.reps[0] + '~' + x.reps[1] + ' ' + (x.unit || '下') + '</b></div>' +
-    '<div class="sug">' + suggest(x) + '</div><div class="inrow">' +
+    metaHtml(x) + '<div class="sug">' + suggest(x) + '</div><div class="inrow">' +
     (timed ? '' : '<input type="number" inputmode="decimal" step="0.5" placeholder="重量 kg" value="' + (e.w != null ? e.w : '') + '" onchange="A.setEx(\'' + x.id + '\',\'w\',this.value)">') +
     '<input type="number" inputmode="numeric" placeholder="每組最少做幾' + (timed ? '秒' : '下') + '" value="' + (e.r != null ? e.r : '') + '" onchange="A.setEx(\'' + x.id + '\',\'r\',this.value)">' +
     '<button class="btn sm" onclick="A.togEx(\'' + x.id + '\')">' + (e.done ? '已完成 ✔' : '完成') + '</button></div></div>';
@@ -204,7 +222,7 @@ function exRow(x, ph) {
 function vSession() {
   const k = UI.date, t = dayType(k), T = TYPES[t], P = SESS[t], ph = phase();
   return '<div class="back" onclick="A.back()">← 回到今日</div><h2>' + T.e + ' ' + T.n + '</h2><p class="muted">階段:' + PHASE_NAME[ph] + ' · 每組休息 90~120 秒 · 全程不超過 1 小時</p>' +
-    '<div class="tipbox">🔥 熱身:' + P.warm + '</div>' + P.ex.map(x => exRow(x, ph)).join('') +
+    '<div class="tipbox">🎯 ' + FOCUS[t] + '</div><div class="tipbox">🔥 熱身:' + P.warm + '</div>' + P.ex.map(x => exRow(x, ph)).join('') +
     '<div class="row"><button class="btn ghost" onclick="A.rest(90)">⏱ 休息 90 秒</button><button class="btn" onclick="A.finish()">完成訓練 ✔</button></div>' +
     '<p class="muted">痛感規則:膝蓋或腳踝痛感超過 3 分就停止該動作,不要硬撐。</p>';
 }
@@ -316,15 +334,27 @@ function vSet() {
     '<div class="card"><b>🎯 目標設定</b><div class="inrow"><input id="gw" type="number" step="0.5" value="' + S.goal.w + '"><input id="gd" type="date" value="' + S.goal.date + '"></div><button class="btn sm" onclick="A.setGoal()">更新長期目標</button></div>' +
     '<div class="card"><button class="btn ghost" id="inst" style="display:none" onclick="A.install()">📲 安裝到主畫面</button><button class="btn ghost" onclick="A.persist()">🔒 要求瀏覽器保留資料</button><button class="btn danger" onclick="A.reset()">清除全部資料</button></div>';
 }
+function vPlan() {
+  const ph = phase();
+  let h = '<p class="muted">目前階段:' + PHASE_NAME[ph] + '。重量是起始參考,每台器材配重不同,第一次請從輕的開始,找到「做完還剩 3~4 下力氣」的重量。</p>' +
+    '<div class="card"><b>每週安排</b><div class="muted">一 下肢日 · 二 休息(步數+伸展)· 三 上肢日 · 四 輕量全身 · 五 休息(可游泳)· 六日 放鬆</div></div>';
+  [['A', '週一'], ['B', '週三'], ['C', '週四']].forEach(p => {
+    const t = p[0], T = TYPES[t], P = SESS[t];
+    h += '<div class="card"><b>' + T.e + ' ' + p[1] + ' ' + T.n + '</b><div class="muted">' + FOCUS[t] + '</div><div class="muted">🔥 熱身:' + P.warm + '</div>' +
+      P.ex.map(x => { const it = ITEMS[x.id], m = EXMETA[t + ':' + x.id] || {}; return '<div class="plr" onclick="A.item(\'' + x.id + '\')"><b>' + it.name + '</b> · ' + (x.cardio ? x.min + ' 分鐘' : x.sets[ph] + ' 組 × ' + x.reps[0] + '~' + x.reps[1] + ' ' + (x.unit || '下')) + '<div class="muted">🎯 ' + (m.m || '') + '<br>⚖️ ' + (m.w || '') + '</div></div>'; }).join('') + '</div>';
+  });
+  return h;
+}
 function vMe() {
-  const tabs = [['goal', '目標'], ['review', '回顧'], ['body', '身體'], ['set', '設定']];
-  const body = UI.me === 'goal' ? vGoal() : UI.me === 'review' ? vReview() : UI.me === 'body' ? vBody() : vSet();
+  const tabs = [['goal', '目標'], ['plan', '課表'], ['review', '回顧'], ['body', '身體'], ['set', '設定']];
+  const body = UI.me === 'goal' ? vGoal() : UI.me === 'plan' ? vPlan() : UI.me === 'review' ? vReview() : UI.me === 'body' ? vBody() : vSet();
   return '<div class="chips">' + tabs.map(t => '<span class="chip ' + (UI.me === t[0] ? 'on' : '') + '" onclick="A.me(\'' + t[0] + '\')">' + t[1] + '</span>').join('') + '</div>' + body;
 }
 
 // ===== 渲染 =====
 function render() {
   updateWilt();
+  if (UI.sub === 'session' && !TYPES[dayType(UI.date)].sess) UI.sub = null;
   const v = $('#view'); let h = '';
   if (UI.tab === 'today') h = UI.sub === 'session' ? vSession() : vToday();
   else if (UI.tab === 'garden') h = vGarden();
@@ -365,6 +395,12 @@ const A = {
     if (d.diet.lunch && d.diet.dinner) award(k, 'dietday', 0, 5, '飲食記錄完整');
     save(); render();
   },
+  drink(id, n) {
+    const k = UI.date, d = day(k); d.drinks = d.drinks || {}; d.drinks[id] = Math.max(0, (d.drinks[id] || 0) + n);
+    if (drinkTotals(d).f >= hydTarget(d, dayType(k))) award(k, 'water', 3, 0, '喝水達標');
+    save(); render();
+  },
+  ov(t) { const d = day(UI.date); if (d.sess) return; if (t === 'auto') delete d.ov; else d.ov = t; save(); render(); },
   flag(key, on, e, c, msg) { const k = UI.date, d = day(k); d[key] = on; if (on) award(k, key, e, c, msg); save(); render(); },
   excuse() { const k = UI.date; if (excusesThisWeek() >= 2) return; day(k).excused = true; save(); render(); toast('已使用免死牌,好好休息'); },
   setEx(id, f, v) { const d = day(UI.date); d.ex = d.ex || {}; d.ex[id] = d.ex[id] || {}; d.ex[id][f] = v === '' ? null : parseFloat(v); save(); },
