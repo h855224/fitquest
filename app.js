@@ -1,6 +1,6 @@
 'use strict';
 const KEY = 'fitquest_v1';
-const VERSION = '1.6.1';
+const VERSION = '1.7.0';
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -20,7 +20,7 @@ function defState() {
     v: 1, start: todayK(), energy: 0, coins: 60, days: {}, logs: {}, col: {}, weekly: {}, gear: [],
     garden: { eggs: [{ id: 1, r: 0, inv: 0, need: EGG_NEED[0], wilted: false }], trees: [{ id: 2, r: 0, inv: 0, need: TREE_NEED[0], wilted: false }], slots: { egg: 2, tree: 2 } },
     body: [{ date: '2026-11-23', w: 101.2, fat: 35.6, fatkg: 36.0, musc: 36.2, waist: 114.2, whr: 0.99, vlevel: 15, varea: 166 }],
-    goal: { w: 85, date: '2027-08-31' }, lastBackup: null, nid: 3, walks: [], stride: 72
+    goal: { w: 85, date: '2027-08-31' }, lastBackup: null, theme: 'auto', nid: 3, walks: [], stride: 72
   };
 }
 function load() {
@@ -286,10 +286,10 @@ function wipeDay(k) {
 function dayRow(k) {
   const d = S.days[k], T = TYPES[dayType(k)], M = { good: '😀', ok: '😐', bad: '😬' };
   const meals = ['lunch', 'dinner', 'snack'].map(m => M[(d.diet || {})[m]] || '').join('');
-  return '<div class="rt" onclick="A.hday(\'' + k + '\')"><span>' + k.slice(5) + ' 週' + WD[pd(k).getDay()] + ' ' + T.e + (d.workoutDone ? '🏋️' : '') + (d.swim ? '🏊' : '') + '</span><span class="muted">' + (d.steps || 0) + ' 步 ' + meals + '</span></div>';
+  return '<div class="rt" onclick="A.hday(\'' + k + '\')"><span>' + k.slice(5) + ' 週' + WD[pd(k).getDay()] + ' ' + T.e + (d.workoutDone ? '🏋️' : '') + (d.swim ? '🏊' : '') + (d.note ? '📝' : '') + '</span><span class="muted">' + (d.sleep != null ? '😴' + d.sleep + 'h ' : '') + (d.steps || 0) + ' 步 ' + meals + '</span></div>';
 }
 function vHist() {
-  const keys = Object.keys(S.days).filter(k => { const d = S.days[k]; return d.e || d.steps || d.workoutDone || d.swim || Object.keys(d.diet || {}).length; }).sort().reverse();
+  const keys = Object.keys(S.days).filter(k => { const d = S.days[k]; return d.e || d.steps || d.workoutDone || d.swim || d.sleep != null || d.note || Object.keys(d.diet || {}).length; }).sort().reverse();
   const n = UI.hn || 30;
   return '<p class="muted">共 ' + keys.length + ' 天有記錄。最近 3 天可以修改,更早的只能查看或刪除。點一天看詳細內容。</p><div class="card">' +
     (keys.slice(0, n).map(dayRow).join('') || '<div class="muted">還沒有記錄</div>') + '</div>' + (keys.length > n ? '<button class="btn ghost" onclick="A.more()">載入更多</button>' : '');
@@ -351,6 +351,11 @@ function vToday() {
     '<div class="inrow"><input type="number" id="swm" inputmode="numeric" placeholder="距離(公尺)" value="' + (d.swimM || '') + '"><input type="number" id="swt" inputmode="numeric" placeholder="時間(分鐘)" value="' + (d.swimMin || '') + '"><button class="btn sm" onclick="A.swim()">記錄</button></div>');
   if (t === 'W') h += task('☀️', '放鬆日活動', '散步、爬山、騎車等任何有動 20 分鐘以上', '+20⚡ +10🪙', d.activity,
     d.activity ? '' : '<button class="btn sm" onclick="A.flag(\'activity\',true,20,10,\'活動\')">有動!</button>');
+  // 每日小記(睡眠、備註;不給獎勵,純記錄)
+  h += '<div class="card"><b>📝 今日小記</b><div class="muted">昨晚睡幾小時、今天身體感覺、動作心得(例如「深蹲膝蓋內夾」)。只做記錄,沒有獎勵。</div>' +
+    '<div class="inrow"><input type="number" id="slp" inputmode="decimal" step="0.5" placeholder="睡眠時數(小時)" value="' + (d.sleep != null ? d.sleep : '') + '"></div>' +
+    '<textarea id="note" maxlength="300" placeholder="備註(選填,最多 300 字)">' + esc(d.note || '') + '</textarea>' +
+    '<button class="btn sm" onclick="A.note()">儲存小記</button></div>';
   // 免死牌
   const left = 2 - excusesThisWeek();
   if (!d.excused) h += '<div class="card"><div class="muted">身體不舒服或臨時加班?可以用免死牌,這天不算中斷(本週剩 ' + left + ' 張)。</div><button class="btn ghost sm" ' + (left <= 0 ? 'disabled' : '') + ' onclick="A.excuse()">使用免死牌</button></div>';
@@ -503,6 +508,7 @@ function vBody() {
 }
 function vSet() {
   return '<div class="card"><b>💾 備份與換手機</b><p class="muted">資料存在這支手機的瀏覽器裡。換手機前先匯出備份檔,在新手機打開同一個網址後匯入即可。上次備份:' + (S.lastBackup ? new Date(S.lastBackup).toLocaleDateString() : '還沒有') + '</p><button class="btn" onclick="A.exp()">匯出備份檔</button><input type="file" id="imp" accept=".json,application/json" onchange="A.imp(this)"></div>' +
+    '<div class="card"><b>🌗 外觀</b><div class="chips">' + [['auto', '跟隨手機'], ['light', '淺色'], ['dark', '深色']].map(c => '<span class="chip ' + ((S.theme || 'auto') === c[0] ? 'on' : '') + '" onclick="A.theme(\'' + c[0] + '\')">' + c[1] + '</span>').join('') + '</div><div class="muted">晚上 21:00 後運動時,深色比較不刺眼。</div></div>' +
     '<div class="card"><b>🎯 目標設定</b><div class="inrow"><input id="gw" type="number" step="0.5" value="' + S.goal.w + '"><input id="gd" type="date" value="' + S.goal.date + '"></div><button class="btn sm" onclick="A.setGoal()">更新長期目標</button></div>' +
     '<div class="card"><div class="muted">版本 ' + VERSION + ' · 記錄資料約 ' + Math.max(1, Math.round(JSON.stringify(S).length / 1024)) + ' KB</div><button class="btn ghost" onclick="A.update()">🔄 重新載入最新版(不會刪除記錄)</button><button class="btn ghost" id="inst" style="display:none" onclick="A.install()">📲 安裝到主畫面</button><button class="btn ghost" onclick="A.persist()">🔒 要求瀏覽器保留資料</button><button class="btn danger" onclick="A.reset()">清除全部資料</button></div>';
 }
@@ -524,8 +530,14 @@ function vMe() {
 }
 
 // ===== 渲染 =====
+function applyTheme() {
+  const t = S.theme || 'auto', r = document.documentElement;
+  if (t === 'auto') r.removeAttribute('data-theme'); else r.setAttribute('data-theme', t);
+  let dark = t === 'dark'; try { if (t === 'auto') dark = window.matchMedia('(prefers-color-scheme: dark)').matches; } catch (e) { }
+  const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = dark ? '#1d6b43' : '#2f8f5b';
+}
 function render() {
-  updateWilt(); checkAch();
+  applyTheme(); updateWilt(); checkAch();
   if (UI.sub === 'session' && !TYPES[dayType(UI.date)].sess) UI.sub = null;
   const v = $('#view'); let h = '';
   if (UI.tab === 'today') h = UI.sub === 'session' ? vSession() : vToday();
@@ -552,6 +564,13 @@ const A = {
   back() { UI.sub = null; render(); },
   openSession() { UI.sub = 'session'; render(); window.scrollTo(0, 0); },
   item(id) { modal(itemHtml(id)); },
+  theme(t) { S.theme = t; save(); render(); },
+  note() {
+    const k = UI.date, d = day(k), v = $('#slp').value.trim(), n = $('#note').value.trim().slice(0, 300);
+    if (v !== '') { const x = parseFloat(v); if (isNaN(x) || x < 0 || x > 24) return toast('睡眠時數請填 0~24'); d.sleep = x; } else delete d.sleep;
+    if (n) d.note = n; else delete d.note;
+    save(); render(); toast('已儲存小記');
+  },
   steps() {
     const n = parseInt($('#steps').value, 10); if (isNaN(n) || n < 0) return toast('請輸入步數');
     const k = UI.date, d = day(k); d.steps = n;
@@ -717,6 +736,7 @@ const A = {
       (d.swim ? '<li>🏊 游泳 ' + (d.swimM || 0) + ' 公尺 / ' + (d.swimMin || 0) + ' 分鐘</li>' : '') +
       '<li>午餐 ' + (M[df.lunch] || '-') + ' · 晚餐 ' + (M[df.dinner] || '-') + ' · 消夜 ' + (M[df.snack] || '-') + '</li>' +
       '<li>水分約 ' + dr.f + ' cc、咖啡因約 ' + dr.caf + ' mg、含糖飲 ' + dr.sug + ' 杯</li>' +
+      (d.sleep != null ? '<li>😴 睡眠 ' + d.sleep + ' 小時</li>' : '') + (d.note ? '<li>📝 ' + esc(d.note) + '</li>' : '') +
       '<li>當天獲得 ' + (d.e || 0) + ' ⚡ ' + (d.c || 0) + ' 🪙</li></ul>' +
       (editable ? '<button class="btn" onclick="A.edit(\'' + k + '\')">去修改這天</button>' : '') +
       '<button class="btn danger" onclick="A.delDay(\'' + k + '\')">刪除這天(扣回獎勵)</button>');
