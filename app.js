@@ -1,6 +1,6 @@
 'use strict';
 const KEY = 'fitquest_v1';
-const VERSION = '1.7.0';
+const VERSION = '1.8.0';
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -12,7 +12,19 @@ const pd = k => { const [y, m, d] = k.split('-').map(Number); return new Date(y,
 const addDays = (k, n) => { const d = pd(k); d.setDate(d.getDate() + n); return dk(d); };
 const monday = k => { const d = pd(k); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return dk(d); };
 const WD = ['日', '一', '二', '三', '四', '五', '六'];
-const dayType = k => { const o = S && S.days && S.days[k] && S.days[k].ov; return o || ({ 1: 'A', 2: 'R', 3: 'B', 4: 'C', 5: 'R', 6: 'W', 0: 'W' })[pd(k).getDay()]; };
+// 全身 A/B 輪替:建議和上一次全身訓練相反的版本,使用者可自由改選
+function suggestedType(k) {
+  const last = Object.keys(S.days).filter(x => x < k && S.days[x].workoutDone && /^F/.test(S.days[x].type || '')).sort().pop();
+  return last && S.days[last].type === 'F1' ? 'F2' : 'F1';
+}
+const dayType = k => { const d = S.days[k]; if (d && d.workoutDone && d.type) return d.type; return (d && d.ov) || suggestedType(k); };
+// 歷史記錄用:沒有訓練的日子不套課表名稱
+const histType = k => { const d = S.days[k]; return d && d.workoutDone && TYPES[d.type] ? TYPES[d.type] : { n: '日常記錄', e: '' }; };
+// 組數調整:A、B 版共用同一動作的設定,其他課表各自獨立
+const MAX_SETS = 5;
+const planKey = (t, id) => (/^F/.test(t) ? 'F' : t) + ':' + id;
+const extraSets = (t, id) => (S.plan && S.plan[planKey(t, id)] && S.plan[planKey(t, id)].extra) || 0;
+const setCount = (t, x, ph) => Math.min(MAX_SETS, x.sets[ph] + extraSets(t, x.id));
 
 // ===== 狀態 =====
 function defState() {
@@ -20,7 +32,7 @@ function defState() {
     v: 1, start: todayK(), energy: 0, coins: 60, days: {}, logs: {}, col: {}, weekly: {}, gear: [],
     garden: { eggs: [{ id: 1, r: 0, inv: 0, need: EGG_NEED[0], wilted: false }], trees: [{ id: 2, r: 0, inv: 0, need: TREE_NEED[0], wilted: false }], slots: { egg: 2, tree: 2 } },
     body: [{ date: '2026-11-23', w: 101.2, fat: 35.6, fatkg: 36.0, musc: 36.2, waist: 114.2, whr: 0.99, vlevel: 15, varea: 166 }],
-    goal: { w: 85, date: '2027-08-31' }, lastBackup: null, theme: 'auto', nid: 3, walks: [], stride: 72
+    goal: { w: 85, date: '2027-08-31' }, plan: {}, lastBackup: null, theme: 'auto', nid: 3, walks: [], stride: 72
   };
 }
 function load() {
@@ -31,6 +43,8 @@ function load() {
 function migrate(o) {
   const b0 = o.body && o.body[0];
   if (b0 && b0.date === '2026-11-23' && b0.fatkg == null) Object.assign(b0, { fatkg: 36.0, whr: 0.99, vlevel: 15, varea: 166 });
+  // 1.8.0 以前依星期排課,把當時的課表名稱存進已完成的日子,歷史記錄才不會變
+  for (const k in o.days) { const d = o.days[k]; if (d.workoutDone && !d.type) d.type = d.ov || ({ 1: 'A', 3: 'B', 4: 'C' })[pd(k).getDay()] || 'C'; }
   return o;
 }
 let S = load();
@@ -141,7 +155,8 @@ function dateChips() {
 function task(icon, title, sub, reward, done, body) {
   return '<div class="card task ' + (done ? 'done' : '') + '"><div class="row"><div><b>' + icon + ' ' + title + '</b><div class="muted">' + sub + '</div></div><div class="rw">' + (done ? '✅' : reward) + '</div></div>' + (body || '') + '</div>';
 }
-function hydTarget(d, t) { const w = latestBody().w; return Math.round(w * 25 / 100) * 100 + (((TYPES[t] && TYPES[t].sess) || d.swim) ? 500 : 0); }
+function hydTarget(d, t) { const w = latestBody().w; const trained = d.workoutDone || d.swim || Object.values(d.ex || {}).some(e => e.done);
+  return Math.round(w * 25 / 100) * 100 + (trained ? 500 : 0); }
 function drinkTotals(d) {
   let cc = 0, f = 0, caf = 0, sug = 0, kcal = 0;
   DRINKS.forEach(x => { const n = (d.drinks && d.drinks[x.id]) || 0; cc += n * x.cc; f += n * x.cc * x.f; caf += n * x.caf; sug += x.sug ? n : 0; kcal += n * x.kcal; });
@@ -284,7 +299,7 @@ function wipeDay(k) {
   S.walks = (S.walks || []).filter(w => w.date !== k); return true;
 }
 function dayRow(k) {
-  const d = S.days[k], T = TYPES[dayType(k)], M = { good: '😀', ok: '😐', bad: '😬' };
+  const d = S.days[k], T = histType(k), M = { good: '😀', ok: '😐', bad: '😬' };
   const meals = ['lunch', 'dinner', 'snack'].map(m => M[(d.diet || {})[m]] || '').join('');
   return '<div class="rt" onclick="A.hday(\'' + k + '\')"><span>' + k.slice(5) + ' 週' + WD[pd(k).getDay()] + ' ' + T.e + (d.workoutDone ? '🏋️' : '') + (d.swim ? '🏊' : '') + (d.note ? '📝' : '') + '</span><span class="muted">' + (d.sleep != null ? '😴' + d.sleep + 'h ' : '') + (d.steps || 0) + ' 步 ' + meals + '</span></div>';
 }
@@ -299,13 +314,9 @@ function weekStrip(k) {
   const dots = [0, 1, 2, 3, 4, 5, 6].map(i => { const kk = addDays(m, i), d = S.days[kk]; return '<div class="wd ' + (d && d.e > 0 ? 'on' : '') + (kk === todayK() ? ' now' : '') + '"><span>' + (d && d.workoutDone ? '🏋️' : (d && d.e > 0 ? '✔' : '')) + '</span><small>' + WD[pd(kk).getDay()] + '</small></div>'; }).join('');
   return '<div class="card"><b>📆 本週進度</b><div class="week">' + dots + '</div><div class="muted">訓練 ' + w.s + ' / 3 次 · 平均步數 ' + w.avg + ' · 本週賺 ' + w.e + ' ⚡</div>' + bar(Math.min(100, w.s / 3 * 100)) + '</div>';
 }
-function nextPreview(k, t) {
-  if (TYPES[t].sess) return '';
-  for (let i = 1; i <= 7; i++) {
-    const kk = addDays(k, i), tt = dayType(kk);
-    if (TYPES[tt].sess) return '<div class="tipbox">➡️ 下次訓練:週' + WD[pd(kk).getDay()] + ' ' + TYPES[tt].e + ' ' + TYPES[tt].n + '<br>' + FOCUS[tt] + '(完整內容在「我的 → 課表」)</div>';
-  }
-  return '';
+function daysSinceWorkout(k) {
+  const last = Object.keys(S.days).filter(x => x < k && S.days[x].workoutDone).sort().pop();
+  return last ? Math.round((pd(k) - pd(last)) / 864e5) : 0;
 }
 function metaHtml(x) {
   const m = EXMETA[dayType(UI.date) + ':' + x.id]; if (!m) return '';
@@ -319,9 +330,9 @@ function vToday() {
   else if (lvl === 1) h += '<div class="warnbox">🍂 已經 ' + m + ' 個平日沒打卡,樹葉開始變黃。今天完成任何一項就會恢復。</div>';
   if (!S.lastBackup || (Date.now() - S.lastBackup) > 14 * 864e5) h += '<div class="tipbox">💾 已超過 14 天沒有備份了。到「我的 → 設定」匯出備份,換手機或清除資料時才不會遺失。</div>';
   h += '<div class="hero"><div class="big">' + T.e + ' ' + (k === todayK() ? '今天' : k) + ' · ' + T.n + '</div><div class="muted">' + T.d + '</div><div class="muted">目前階段:' + PHASE_NAME[phase()] + (streak() ? ' · 🔥 連續 ' + streak() + ' 天' : '') + '</div></div>';
-  h += weekStrip(k) + tripLine() + nextPreview(k, t);
+  h += weekStrip(k) + tripLine();
   if (d.excused) h += '<div class="tipbox">🛌 這天已使用免死牌,不會被計入中斷。</div>';
-  if (!d.sess) h += '<div class="card"><div class="muted">想換課表(補練、提前練、今天想測試)?</div><div class="chips">' + [['auto', '依星期'], ['A', '下肢日'], ['B', '上肢日'], ['C', '輕量全身']].map(c => '<span class="chip ' + ((d.ov || 'auto') === c[0] ? 'on' : '') + '" onclick="A.ov(\'' + c[0] + '\')">' + c[1] + '</span>').join('') + '</div></div>';
+  if (!d.sess) h += '<div class="card"><b>今天練什麼?</b><div class="muted">哪一天都可以練,★ 是照 A、B 輪替的建議,想換就換。</div><div class="chips">' + ['F1', 'F2', 'A', 'B', 'C'].map(c => '<span class="chip ' + (t === c ? 'on' : '') + '" onclick="A.ov(\'' + c + '\')">' + TYPES[c].n + (suggestedType(k) === c ? ' ★' : '') + '</span>').join('') + '</div>' + (daysSinceWorkout(k) >= 14 ? '<div class="tipbox">距離上次訓練 ' + daysSinceWorkout(k) + ' 天了,版本自己挑,第一次重量放輕一點。</div>' : '') + '</div>';
 
   if (T.sess) {
     const P = SESS[t]; const done = d.sess;
@@ -340,7 +351,7 @@ function vToday() {
   let dh = meals.map(mm => '<div class="meal"><span>' + mm[1] + '</span><div class="seg">' + opts.map(o => '<span class="' + (d.diet[mm[0]] === o[0] ? 'on' : '') + '" onclick="A.meal(\'' + mm[0] + '\',\'' + o[0] + '\')">' + o[1] + '</span>').join('') + '</div></div>').join('');
   dh += '<div class="inrow"><label class="ck"><input type="checkbox" ' + (d.protein ? 'checked' : '') + ' onchange="A.flag(\'protein\',this.checked,3,0,\'蛋白質\')"> 蛋白質有吃夠(每餐一個手掌)</label></div>' +
     drinkHtml(d, k, t);
-  if (t !== 'R' && t !== 'W' || true) dh += '<div class="muted">🌙 想吃消夜的話:' + SNACKS.slice(0, 3).join('、') + ' 等,份量小一點就好。</div>';
+  dh += '<div class="muted">🌙 想吃消夜的話:' + SNACKS.slice(0, 3).join('、') + ' 等,份量小一點就好。</div>';
   const dietDone = d.diet.lunch && d.diet.dinner;
   h += task('🍱', '飲食打卡', '健康餐 +4⚡、普通 +1⚡;午晚餐都記錄 +5🪙', '', dietDone && d.claimed.dietday, dh);
   // 伸展 / 游泳 / 周末活動
@@ -349,7 +360,7 @@ function vToday() {
   h += task('🏊', '游泳(選配)', '中午前去,二、四、五比較有空;10 分鐘或 200 公尺以上算一次,500 / 1000 公尺有額外獎勵', '+25⚡ +15🪙', d.swim,
     (d.swim ? '<div class="muted">今天:' + (d.swimM || 0) + ' 公尺 / ' + (d.swimMin || 0) + ' 分鐘</div>' : '') +
     '<div class="inrow"><input type="number" id="swm" inputmode="numeric" placeholder="距離(公尺)" value="' + (d.swimM || '') + '"><input type="number" id="swt" inputmode="numeric" placeholder="時間(分鐘)" value="' + (d.swimMin || '') + '"><button class="btn sm" onclick="A.swim()">記錄</button></div>');
-  if (t === 'W') h += task('☀️', '放鬆日活動', '散步、爬山、騎車等任何有動 20 分鐘以上', '+20⚡ +10🪙', d.activity,
+  if (pd(k).getDay() % 6 === 0) h += task('☀️', '放鬆日活動', '散步、爬山、騎車等任何有動 20 分鐘以上', '+20⚡ +10🪙', d.activity,
     d.activity ? '' : '<button class="btn sm" onclick="A.flag(\'activity\',true,20,10,\'活動\')">有動!</button>');
   // 每日小記(睡眠、備註;不給獎勵,純記錄)
   h += '<div class="card"><b>📝 今日小記</b><div class="muted">昨晚睡幾小時、今天身體感覺、動作心得(例如「深蹲膝蓋內夾」)。只做記錄,沒有獎勵。</div>' +
@@ -365,12 +376,14 @@ function vToday() {
 
 // ===== 課表頁 =====
 function suggest(x) {
-  const it = ITEMS[x.id]; const L = (S.logs[x.id] || []).filter(l => l.date !== UI.date); const last = L[L.length - 1];
+  const it = ITEMS[x.id];
+  const p = S.plan && S.plan[planKey(dayType(UI.date), x.id)]; const L = (S.logs[x.id] || []).filter(l => l.date !== UI.date); const last = L[L.length - 1];
   if (!last) return '首次練習:選一個「能輕鬆做 ' + x.reps[1] + ' ' + (x.unit || '下') + '」的重量,寧輕勿重。';
   const fb = (S.days[last.date] && S.days[last.date].fb) || {};
   const prev = L[L.length - 2]; const fbp = prev && S.days[prev.date] && S.days[prev.date].fb || {};
   if (x.unit === '秒') return last.r >= x.reps[1] ? '上次撐到 ' + last.r + ' 秒 → 今天試著再多 5 秒。' : '上次 ' + last.r + ' 秒 → 今天目標 ' + x.reps[1] + ' 秒。';
   if (it.knee && fb.knee >= 4 && fbp.knee >= 4 && last.w) return '⚠️ 膝蓋連續兩次痛感偏高 → 建議降到 ' + (Math.round(last.w * 0.9 * 2) / 2) + 'kg,並縮小動作幅度;若持續請找復健科或骨科檢查。';
+  if (p && p.heavier && !(it.knee && fb.knee >= 4)) return last.w ? '💪 你選了加重量 → 上次 ' + last.w + 'kg,今天試 ' + (last.w + (it.muscle === '下肢' ? 5 : 2.5)) + 'kg。' : '💪 你選了加重量 → 今天加一級,並記下重量。';
   if (!last.w) return '上次沒有記錄重量,今天記一下吧。';
   if (it.knee && fb.knee >= 4) return '上次膝蓋有點痛 → 維持 ' + last.w + 'kg,不要加重,注意膝蓋與腳尖同方向。';
   const inc = it.muscle === '下肢' ? 5 : 2.5;
@@ -381,8 +394,8 @@ function exRow(x, ph) {
   const it = ITEMS[x.id]; const d = day(UI.date); const e = (d.ex && d.ex[x.id]) || {};
   if (x.cardio) return '<div class="card ex ' + (e.done ? 'done' : '') + '"><div class="row"><div onclick="A.item(\'' + x.id + '\')"><b>' + it.name + '</b> <span class="tag">ⓘ</span></div><b>' + x.min + ' 分鐘輕鬆走</b></div><button class="btn sm" onclick="A.togEx(\'' + x.id + '\')">' + (e.done ? '已完成 ✔' : '完成') + '</button></div>';
   const timed = x.unit === '秒';
-  return '<div class="card ex ' + (e.done ? 'done' : '') + '"><div class="row"><div onclick="A.item(\'' + x.id + '\')"><b>' + it.name + '</b> <span class="tag">ⓘ 教學</span></div><b>' + x.sets[ph] + ' 組 × ' + x.reps[0] + '~' + x.reps[1] + ' ' + (x.unit || '下') + '</b></div>' +
-    metaHtml(x) + '<div class="sug">' + suggest(x) + '</div><div class="inrow">' +
+  return '<div class="card ex ' + (e.done ? 'done' : '') + '"><div class="row"><div onclick="A.item(\'' + x.id + '\')"><b>' + it.name + '</b> <span class="tag">ⓘ 教學</span></div><b>' + setCount(dayType(UI.date), x, ph) + ' 組 × ' + x.reps[0] + '~' + x.reps[1] + ' ' + (x.unit || '下') + '</b></div>' +
+    metaHtml(x) + (extraSets(dayType(UI.date), x.id) ? '<div class="muted">已加 ' + extraSets(dayType(UI.date), x.id) + ' 組 · <span class="tag" onclick="A.lessSet(\'' + x.id + '\')">減 1 組</span></div>' : '') + '<div class="sug">' + suggest(x) + '</div><div class="inrow">' +
     (timed ? '' : '<input type="number" inputmode="decimal" step="0.5" placeholder="重量 kg" value="' + (e.w != null ? e.w : '') + '" onchange="A.setEx(\'' + x.id + '\',\'w\',this.value)">') +
     '<input type="number" inputmode="numeric" placeholder="每組最少做幾' + (timed ? '秒' : '下') + '" value="' + (e.r != null ? e.r : '') + '" onchange="A.setEx(\'' + x.id + '\',\'r\',this.value)">' +
     '<button class="btn sm" onclick="A.togEx(\'' + x.id + '\')">' + (e.done ? '已完成 ✔' : '完成') + '</button></div></div>';
@@ -515,11 +528,11 @@ function vSet() {
 function vPlan() {
   const ph = phase();
   let h = '<p class="muted">目前階段:' + PHASE_NAME[ph] + '。重量是起始參考,每台器材配重不同,第一次請從輕的開始,找到「做完還剩 3~4 下力氣」的重量。</p>' +
-    '<div class="card"><b>每週安排</b><div class="muted">一 下肢日 · 二 休息(步數+伸展)· 三 上肢日 · 四 輕量全身 · 五 休息(可游泳)· 六日 放鬆</div></div>';
-  [['A', '週一'], ['B', '週三'], ['C', '週四']].forEach(p => {
-    const t = p[0], T = TYPES[t], P = SESS[t];
-    h += '<div class="card"><b>' + T.e + ' ' + p[1] + ' ' + T.n + '</b><div class="muted">' + FOCUS[t] + '</div><div class="muted">🔥 熱身:' + P.warm + '</div>' +
-      P.ex.map(x => { const it = ITEMS[x.id], m = EXMETA[t + ':' + x.id] || {}; return '<div class="plr" onclick="A.item(\'' + x.id + '\')"><b>' + it.name + '</b> · ' + (x.cardio ? x.min + ' 分鐘' : x.sets[ph] + ' 組 × ' + x.reps[0] + '~' + x.reps[1] + ' ' + (x.unit || '下')) + '<div class="muted">🎯 ' + (m.m || '') + '<br>⚖️ ' + (m.w || '') + '</div></div>'; }).join('') + '</div>';
+    '<div class="card"><b>安排方式</b><div class="muted">不固定星期。有空就練,目標每週 3 次;全身 A、B 版輪替,下肢日、上肢日、輕量全身可隨時改選。</div></div>';
+  ['F1', 'F2', 'A', 'B', 'C'].forEach(t => {
+    const T = TYPES[t], P = SESS[t];
+    h += '<div class="card"><b>' + T.e + ' ' + T.n + '</b><div class="muted">' + FOCUS[t] + '</div><div class="muted">🔥 熱身:' + P.warm + '</div>' +
+      P.ex.map(x => { const it = ITEMS[x.id], m = EXMETA[t + ':' + x.id] || {}; return '<div class="plr" onclick="A.item(\'' + x.id + '\')"><b>' + it.name + '</b> · ' + (x.cardio ? x.min + ' 分鐘' : setCount(t, x, ph) + ' 組 × ' + x.reps[0] + '~' + x.reps[1] + ' ' + (x.unit || '下')) + '<div class="muted">🎯 ' + (m.m || '') + '<br>⚖️ ' + (m.w || '') + '</div></div>'; }).join('') + '</div>';
   });
   return h;
 }
@@ -601,7 +614,7 @@ const A = {
     save(); render();
   },
   xclear() { const d = day(UI.date); delete d.xcc; delete d.xkcal; save(); render(); },
-  ov(t) { const d = day(UI.date); if (d.sess) return; if (t === 'auto') delete d.ov; else d.ov = t; save(); render(); },
+  ov(t) { const d = day(UI.date); if (d.sess) return; d.ov = t; save(); render(); },
   flag(key, on, e, c, msg) { const k = UI.date, d = day(k); d[key] = on; if (on) award(k, key, e, c, msg); save(); render(); },
   excuse() { const k = UI.date; if (excusesThisWeek() >= 2) return; day(k).excused = true; save(); render(); toast('已使用免死牌,好好休息'); },
   setEx(id, f, v) { const d = day(UI.date); d.ex = d.ex || {}; d.ex[id] = d.ex[id] || {}; d.ex[id][f] = v === '' ? null : parseFloat(v); save(); },
@@ -630,14 +643,38 @@ const A = {
   rpe(v, el) { UI.fin.rpe = v; document.querySelectorAll('#rpe span').forEach(s => s.classList.remove('on')); el.classList.add('on'); },
   pain(w, v) { UI.fin[w] = +v; $(w === 'knee' ? '#kv' : '#av').textContent = v; },
   submitFin() {
-    const k = UI.date, t = dayType(k), T = TYPES[t], d = day(k); d.fb = Object.assign({}, UI.fin); d.sess = true; d.workoutDone = true;
+    const k = UI.date, t = dayType(k), T = TYPES[t], d = day(k); d.fb = Object.assign({}, UI.fin); d.sess = true; d.workoutDone = true; d.type = t;
     award(k, 'sess', T.e1, T.c1, T.n + '完成!'); award(k, 'fb', 5, 0, '回報完成');
+    const done = SESS[t].ex.filter(x => !x.cardio && d.ex && d.ex[x.id] && d.ex[x.id].done);
+    done.forEach(x => { const p = S.plan[planKey(t, x.id)]; if (p) delete p.heavier; });
     save(); closeModal(); UI.sub = null; render();
+    if (d.fb.rpe <= 3 && d.fb.knee < 4 && d.fb.ankle < 4 && t !== 'C' && done.length) setTimeout(() => A.askMore(t, done), 400);
     const prevFb = Object.keys(S.days).filter(x => x < k && S.days[x].fb).sort().pop();
     const pk = prevFb ? S.days[prevFb].fb.knee : 0;
     if (d.fb.knee >= 4 && pk >= 4) setTimeout(() => modal('<h3>🦵 膝蓋連續兩次痛感偏高</h3><p>下次的重量建議會自動調低。如果痛感持續,建議找復健科或骨科檢查動作與肌力,不要硬撐。這個 App 不能取代專業評估。</p>'), 400);
     else if (d.fb.knee >= 4 || d.fb.ankle >= 4) setTimeout(() => modal('<h3>注意一下</h3><p>今天膝蓋或腳踝痛感偏高,下次先維持重量、縮小動作幅度,並留意動作姿勢。</p>'), 400);
   },
+  askMore(t, list) {
+    const ph = phase();
+    UI.more = { t, pick: {} };
+    modal('<h3>今天覺得輕鬆,要加量嗎?</h3><p class="muted">每個動作分開選,下次生效。沒選的維持原樣,每個動作最多 ' + MAX_SETS + ' 組。</p>' + list.map(x => {
+      const n = setCount(t, x, ph), opts = [['keep', '維持 ' + n + ' 組']];
+      if (n < MAX_SETS) opts.push(['set', '加到 ' + (n + 1) + ' 組']);
+      if (x.unit !== '秒' && ITEMS[x.id].kind !== '徒手') opts.push(['heavy', '加重量']);
+      return '<h4>' + ITEMS[x.id].name + '</h4><div class="seg">' + opts.map((o, i) => '<span class="' + (i ? '' : 'on') + '" onclick="A.pick(\'' + x.id + '\',\'' + o[0] + '\',this)">' + o[1] + '</span>').join('') + '</div>';
+    }).join('') + '<button class="btn" onclick="A.saveMore()">確定</button>');
+  },
+  pick(id, v, el) { UI.more.pick[id] = v; el.parentNode.querySelectorAll('span').forEach(s => s.classList.remove('on')); el.classList.add('on'); },
+  saveMore() {
+    const { t, pick } = UI.more;
+    for (const id in pick) {
+      if (pick[id] === 'keep') continue;
+      const p = S.plan[planKey(t, id)] = S.plan[planKey(t, id)] || {};
+      if (pick[id] === 'set') p.extra = (p.extra || 0) + 1; else p.heavier = true;
+    }
+    save(); closeModal(); render(); toast('已更新下次的安排');
+  },
+  lessSet(id) { const p = S.plan[planKey(dayType(UI.date), id)]; if (p && p.extra > 0) { p.extra--; save(); render(); } },
   feed(kind, id, amt) {
     const list = kind === 'egg' ? S.garden.eggs : S.garden.trees; const x = list.find(y => y.id === id); if (!x || x.wilted) return;
     let a = amt < 0 ? Math.min(S.energy, x.need - x.inv) : Math.min(amt, S.energy, x.need - x.inv); if (a <= 0) return toast('能量不足');
@@ -726,7 +763,7 @@ const A = {
     wipeDay(k); UI.sub = null; save(); render(); toast('已清除這天記錄,獎勵已扣回');
   },
   hday(k) {
-    const d = S.days[k]; if (!d) return; const T = TYPES[dayType(k)];
+    const d = S.days[k]; if (!d) return; const T = histType(k);
     const M = { good: '😀 健康', ok: '😐 普通', bad: '😬 重口味', none: '— 沒吃' }, df = d.diet || {};
     const exs = Object.keys(S.logs).map(id => { const l = (S.logs[id] || []).find(x => x.date === k); return l && ITEMS[id] ? '<li>' + ITEMS[id].name + ':' + (l.w != null ? l.w + ' kg × ' : '') + (l.r != null ? l.r : '-') + '</li>' : ''; }).join('');
     const dr = d.dr || drinkTotals(d), fb = d.fb, editable = k >= addDays(todayK(), -2);
